@@ -172,6 +172,21 @@ target_link_libraries(openmold_fem PUBLIC
   openmold_linalg
 )
 
+add_library(openmold_specialty STATIC
+  core/specialty/src/kinetics.cpp
+  core/specialty/src/multishot.cpp
+  core/specialty/src/gas_assist.cpp
+)
+target_include_directories(openmold_specialty PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/specialty/include
+)
+target_link_libraries(openmold_specialty PUBLIC
+  openmold_common
+  openmold_mesh
+  openmold_linalg
+  openmold_materials
+)
+
 # --- Python SDK (nanobind, BSD-3-Clause) ---
 if(OPENMOLD_ENABLE_PYTHON)
   find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
@@ -199,6 +214,7 @@ if(OPENMOLD_ENABLE_PYTHON)
     openmold_cooling
     openmold_fibers
     openmold_fem
+    openmold_specialty
   )
   set_target_properties(_openmold_core PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python/openmold"
@@ -305,4 +321,17 @@ if(OPENMOLD_BUILD_TESTS)
     Catch2::Catch2
   )
   catch_discover_tests(openmold_phase4_tests)
+
+  add_executable(openmold_phase5_tests
+    vv/phase5/test_main.cpp
+    vv/phase5/test_specialty.cpp
+  )
+  target_link_libraries(openmold_phase5_tests PRIVATE
+    openmold_mesh
+    openmold_linalg
+    openmold_materials
+    openmold_specialty
+    Catch2::Catch2
+  )
+  catch_discover_tests(openmold_phase5_tests)
 endif()

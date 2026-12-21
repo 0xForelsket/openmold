@@ -30,6 +30,9 @@
 #include <openmold/mesher/external_importers.hpp>
 #include <openmold/process/controller.hpp>
 #include <openmold/runners/runner_solver.hpp>
+#include <openmold/specialty/gas_assist.hpp>
+#include <openmold/specialty/kinetics.hpp>
+#include <openmold/specialty/multishot.hpp>
 
 #include <cstdint>
 #include <cstdlib>
@@ -1436,4 +1439,171 @@ NB_MODULE(_openmold_core, m) {
           nb::arg("mesh"),
           nb::arg("problem"),
           nb::arg("opts") = fem::BucklingOptions{});
+
+  // =========================================================================
+  // Specialty Physics: Cure, Crystallinity, Multi-Shot, 3-Phase Gas-Assist (Phase 5)
+  // =========================================================================
+  nb::class_<specialty::KamalSourourParams>(m, "KamalSourourParams")
+      .def(nb::init<>())
+      .def_rw("A1", &specialty::KamalSourourParams::A1)
+      .def_rw("E1", &specialty::KamalSourourParams::E1)
+      .def_rw("A2", &specialty::KamalSourourParams::A2)
+      .def_rw("E2", &specialty::KamalSourourParams::E2)
+      .def_rw("m", &specialty::KamalSourourParams::m)
+      .def_rw("n", &specialty::KamalSourourParams::n)
+      .def_rw("H_tot", &specialty::KamalSourourParams::H_tot)
+      .def_rw("alpha_gel", &specialty::KamalSourourParams::alpha_gel)
+      .def_rw("vol_shrinkage_max", &specialty::KamalSourourParams::vol_shrinkage_max)
+      .def("rate", &specialty::KamalSourourParams::rate, nb::arg("T"), nb::arg("alpha"));
+
+  nb::enum_<specialty::CureIntegrator>(m, "CureIntegrator")
+      .value("Rosenbrock2", specialty::CureIntegrator::Rosenbrock2)
+      .value("ExponentialRosenbrock2", specialty::CureIntegrator::ExponentialRosenbrock2);
+
+  nb::class_<specialty::CureStepOptions>(m, "CureStepOptions")
+      .def(nb::init<>())
+      .def_rw("integrator", &specialty::CureStepOptions::integrator)
+      .def_rw("adiabatic_coupling", &specialty::CureStepOptions::adiabatic_coupling)
+      .def_rw("max_substeps", &specialty::CureStepOptions::max_substeps);
+
+  nb::class_<specialty::CureLocalResult>(m, "CureLocalResult")
+      .def_ro("T", &specialty::CureLocalResult::T)
+      .def_ro("alpha", &specialty::CureLocalResult::alpha)
+      .def_ro("Q_cure", &specialty::CureLocalResult::Q_cure)
+      .def_ro("eps_v_cure", &specialty::CureLocalResult::eps_v_cure)
+      .def_ro("substeps_used", &specialty::CureLocalResult::substeps_used);
+
+  m.def(
+      "integrate_kamal_sourour_local",
+      &specialty::integrate_kamal_sourour_local,
+      nb::arg("params"),
+      nb::arg("T0"),
+      nb::arg("alpha0"),
+      nb::arg("dt"),
+      nb::arg("rho"),
+      nb::arg("cp"),
+      nb::arg("q_ext_W_m3") = 0.0,
+      nb::arg("opts") = specialty::CureStepOptions{});
+  m.def("make_benchmark_epoxy_cure", &specialty::make_benchmark_epoxy_cure);
+
+  nb::class_<specialty::NakamuraFICParams>(m, "NakamuraFICParams")
+      .def(nb::init<>())
+      .def_rw("n_A", &specialty::NakamuraFICParams::n_A)
+      .def_rw("chi_inf", &specialty::NakamuraFICParams::chi_inf)
+      .def_rw("delta_Hf", &specialty::NakamuraFICParams::delta_Hf)
+      .def_rw("use_constant_K", &specialty::NakamuraFICParams::use_constant_K)
+      .def_rw("K_const", &specialty::NakamuraFICParams::K_const);
+
+  nb::class_<specialty::CrystallizationStepOptions>(m, "CrystallizationStepOptions")
+      .def(nb::init<>())
+      .def_rw("latent_heat_coupling", &specialty::CrystallizationStepOptions::latent_heat_coupling);
+
+  nb::class_<specialty::CrystallizationLocalResult>(m, "CrystallizationLocalResult")
+      .def_ro("u", &specialty::CrystallizationLocalResult::u)
+      .def_ro("chi_r", &specialty::CrystallizationLocalResult::chi_r)
+      .def_ro("chi", &specialty::CrystallizationLocalResult::chi)
+      .def_ro("T", &specialty::CrystallizationLocalResult::T)
+      .def_ro("E_mod", &specialty::CrystallizationLocalResult::E_mod)
+      .def_ro("eps_v_cryst", &specialty::CrystallizationLocalResult::eps_v_cryst);
+
+  m.def(
+      "integrate_nakamura_fic_local",
+      &specialty::integrate_nakamura_fic_local,
+      nb::arg("params"),
+      nb::arg("T0"),
+      nb::arg("u0"),
+      nb::arg("psi_fic0"),
+      nb::arg("gamma_dot"),
+      nb::arg("dt"),
+      nb::arg("rho"),
+      nb::arg("cp"),
+      nb::arg("q_ext_W_m3") = 0.0,
+      nb::arg("opts") = specialty::CrystallizationStepOptions{});
+  m.def("make_benchmark_pa66_cryst", &specialty::make_benchmark_pa66_cryst);
+  m.def("make_benchmark_pp_cryst", &specialty::make_benchmark_pp_cryst);
+
+  nb::enum_<specialty::DomainRole>(m, "DomainRole")
+      .value("Insert", specialty::DomainRole::Insert)
+      .value("PolymerShot", specialty::DomainRole::PolymerShot);
+
+  nb::class_<specialty::ShotDomainSpec>(m, "ShotDomainSpec")
+      .def(nb::init<>())
+      .def_rw("domain_id", &specialty::ShotDomainSpec::domain_id)
+      .def_rw("name", &specialty::ShotDomainSpec::name)
+      .def_rw("role", &specialty::ShotDomainSpec::role)
+      .def_rw("injection_order", &specialty::ShotDomainSpec::injection_order)
+      .def_rw("material", &specialty::ShotDomainSpec::material)
+      .def_rw("T_init", &specialty::ShotDomainSpec::T_init)
+      .def_rw("T_melt_remelt", &specialty::ShotDomainSpec::T_melt_remelt)
+      .def_rw("T_mold_wall", &specialty::ShotDomainSpec::T_mold_wall)
+      .def_rw("t_fill_pack", &specialty::ShotDomainSpec::t_fill_pack)
+      .def_rw("t_transfer_after", &specialty::ShotDomainSpec::t_transfer_after);
+
+  nb::class_<specialty::InterfacialRemeltMetrics>(m, "InterfacialRemeltMetrics")
+      .def_ro("substrate_domain_id", &specialty::InterfacialRemeltMetrics::substrate_domain_id)
+      .def_ro("overmold_domain_id", &specialty::InterfacialRemeltMetrics::overmold_domain_id)
+      .def_ro("volume_avg_remelt_depth_m", &specialty::InterfacialRemeltMetrics::volume_avg_remelt_depth_m)
+      .def_ro("isotherm_remelt_depth_m", &specialty::InterfacialRemeltMetrics::isotherm_remelt_depth_m)
+      .def_ro("peak_interface_T_K", &specialty::InterfacialRemeltMetrics::peak_interface_T_K)
+      .def_ro("bonding_index", &specialty::InterfacialRemeltMetrics::bonding_index);
+
+  nb::class_<specialty::MultiShotSolverOptions>(m, "MultiShotSolverOptions")
+      .def(nb::init<>())
+      .def_rw("dt_fill_pack", &specialty::MultiShotSolverOptions::dt_fill_pack)
+      .def_rw("dt_transfer", &specialty::MultiShotSolverOptions::dt_transfer);
+
+  nb::class_<specialty::MultiShotResult>(m, "MultiShotResult")
+      .def_ro("converged", &specialty::MultiShotResult::converged)
+      .def_ro("total_cycle_time_s", &specialty::MultiShotResult::total_cycle_time_s)
+      .def_ro("interface_metrics", &specialty::MultiShotResult::interface_metrics);
+
+  nb::class_<specialty::MultiShotOrchestrator>(m, "MultiShotOrchestrator")
+      .def(
+          nb::init<const mesh::HybridMesh&, std::vector<int32_t>, std::vector<specialty::ShotDomainSpec>>(),
+          nb::arg("mesh"),
+          nb::arg("cell_domain_ids"),
+          nb::arg("domains"),
+          nb::keep_alive<1, 2>())
+      .def(
+          "run",
+          &specialty::MultiShotOrchestrator::run,
+          nb::arg("opts") = specialty::MultiShotSolverOptions{});
+
+  nb::enum_<specialty::AssistFluidType>(m, "AssistFluidType")
+      .value("NitrogenGas", specialty::AssistFluidType::NitrogenGas)
+      .value("Water", specialty::AssistFluidType::Water);
+
+  nb::class_<specialty::ThreePhaseCLSVOFState>(m, "ThreePhaseCLSVOFState")
+      .def(nb::init<const mesh::HybridMesh&>(), nb::arg("mesh"))
+      .def("phi_p", [](const specialty::ThreePhaseCLSVOFState& s) { return vec_to_numpy(s.host_phi_p()); })
+      .def("phi_g", [](const specialty::ThreePhaseCLSVOFState& s) { return vec_to_numpy(s.host_phi_g()); })
+      .def("phi_a", [](const specialty::ThreePhaseCLSVOFState& s) { return vec_to_numpy(s.host_phi_a()); })
+      .def("psi_ls", [](const specialty::ThreePhaseCLSVOFState& s) { return vec_to_numpy(s.host_psi_ls()); })
+      .def("kappa", [](const specialty::ThreePhaseCLSVOFState& s) { return vec_to_numpy(s.host_kappa()); });
+
+  nb::class_<specialty::GasAssistConfig>(m, "GasAssistConfig")
+      .def(nb::init<>())
+      .def_rw("assist_type", &specialty::GasAssistConfig::assist_type)
+      .def_rw("short_shot_fill_fraction", &specialty::GasAssistConfig::short_shot_fill_fraction)
+      .def_rw("t_short_shot_delay", &specialty::GasAssistConfig::t_short_shot_delay)
+      .def_rw("P_assist_pin", &specialty::GasAssistConfig::P_assist_pin)
+      .def_rw("t_assist_duration", &specialty::GasAssistConfig::t_assist_duration)
+      .def_rw("dt", &specialty::GasAssistConfig::dt);
+
+  nb::class_<specialty::GasAssistResult>(m, "GasAssistResult")
+      .def_ro("converged", &specialty::GasAssistResult::converged)
+      .def_ro("total_steps", &specialty::GasAssistResult::total_steps)
+      .def_ro("max_partition_unity_error", &specialty::GasAssistResult::max_partition_unity_error)
+      .def_ro("max_mass_error", &specialty::GasAssistResult::max_mass_error)
+      .def_ro("gas_penetration_fraction", &specialty::GasAssistResult::gas_penetration_fraction)
+      .def_ro("mean_rwt_radial", &specialty::GasAssistResult::mean_rwt_radial);
+
+  nb::class_<specialty::GasAssistSolver>(m, "GasAssistSolver")
+      .def(nb::init<const mesh::HybridMesh&>(), nb::arg("mesh"), nb::keep_alive<1, 2>())
+      .def(
+          "run_core_out",
+          &specialty::GasAssistSolver::run_core_out,
+          nb::arg("polymer_mat"),
+          nb::arg("cfg"),
+          nb::arg("state"));
 }
