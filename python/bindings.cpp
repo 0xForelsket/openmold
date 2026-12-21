@@ -1,6 +1,7 @@
 #include <Kokkos_Core.hpp>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/array.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
@@ -11,6 +12,11 @@
 #include <openmold/cooling/cht_solver.hpp>
 #include <openmold/cooling/multi_cycle.hpp>
 #include <openmold/cooling/pipe_network.hpp>
+#include <openmold/fem/elements.hpp>
+#include <openmold/fem/viscoelastic.hpp>
+#include <openmold/fem/warpage_solver.hpp>
+#include <openmold/fibers/micromechanics.hpp>
+#include <openmold/fibers/orientation_solver.hpp>
 #include <openmold/fvm/fields.hpp>
 #include <openmold/fvm/fill_pack_solver.hpp>
 #include <openmold/io/vtk_xdmf_writer.hpp>
@@ -1221,4 +1227,213 @@ NB_MODULE(_openmold_core, m) {
   nb::class_<cooling::MultiCycleController>(m, "MultiCycleController")
       .def(nb::init<cooling::MultiCycleOptions>(), nb::arg("opts") = cooling::MultiCycleOptions{})
       .def("reset", &cooling::MultiCycleController::reset);
+
+  // =========================================================================
+  // 3D Fiber Orientation & Micromechanics (Phase 4A)
+  // =========================================================================
+  nb::class_<fibers::SymTensor2>(m, "SymTensor2")
+      .def(nb::init<>())
+      .def(
+          nb::init<Real, Real, Real, Real, Real, Real>(),
+          nb::arg("a11"),
+          nb::arg("a22"),
+          nb::arg("a33"),
+          nb::arg("a12") = 0.0,
+          nb::arg("a13") = 0.0,
+          nb::arg("a23") = 0.0)
+      .def_rw("a11", &fibers::SymTensor2::a11)
+      .def_rw("a22", &fibers::SymTensor2::a22)
+      .def_rw("a33", &fibers::SymTensor2::a33)
+      .def_rw("a12", &fibers::SymTensor2::a12)
+      .def_rw("a13", &fibers::SymTensor2::a13)
+      .def_rw("a23", &fibers::SymTensor2::a23)
+      .def("trace", &fibers::SymTensor2::trace)
+      .def("det", &fibers::SymTensor2::det)
+      .def("is_realizable", &fibers::SymTensor2::is_realizable, nb::arg("tol") = 1e-10)
+      .def("project_realizable", &fibers::SymTensor2::project_realizable)
+      .def_static("isotropic", &fibers::SymTensor2::isotropic)
+      .def_static("from_direction", &fibers::SymTensor2::from_direction, nb::arg("p"));
+
+  nb::enum_<fibers::ClosureModel>(m, "ClosureModel")
+      .value("Linear", fibers::ClosureModel::Linear)
+      .value("Quadratic", fibers::ClosureModel::Quadratic)
+      .value("Hybrid", fibers::ClosureModel::Hybrid)
+      .value("IBOF", fibers::ClosureModel::IBOF);
+
+  nb::enum_<fibers::OrientationModel>(m, "OrientationModel")
+      .value("Jeffery", fibers::OrientationModel::Jeffery)
+      .value("FolgarTucker", fibers::OrientationModel::FolgarTucker)
+      .value("RSC", fibers::OrientationModel::RSC)
+      .value("ARD_RSC", fibers::OrientationModel::ARD_RSC);
+
+  nb::class_<fibers::OrientationParams>(m, "OrientationParams")
+      .def(nb::init<>())
+      .def_rw("model", &fibers::OrientationParams::model)
+      .def_rw("closure", &fibers::OrientationParams::closure)
+      .def_rw("aspect_ratio", &fibers::OrientationParams::aspect_ratio)
+      .def_rw("ci", &fibers::OrientationParams::ci)
+      .def_rw("kappa", &fibers::OrientationParams::kappa);
+
+  nb::class_<fibers::MatrixProperties>(m, "MatrixProperties")
+      .def(nb::init<>())
+      .def_rw("E", &fibers::MatrixProperties::E)
+      .def_rw("nu", &fibers::MatrixProperties::nu)
+      .def_rw("alpha", &fibers::MatrixProperties::alpha);
+
+  nb::class_<fibers::FiberProperties>(m, "FiberProperties")
+      .def(nb::init<>())
+      .def_rw("E1", &fibers::FiberProperties::E1)
+      .def_rw("E2", &fibers::FiberProperties::E2)
+      .def_rw("G12", &fibers::FiberProperties::G12)
+      .def_rw("nu12", &fibers::FiberProperties::nu12)
+      .def_rw("nu23", &fibers::FiberProperties::nu23)
+      .def_rw("alpha1", &fibers::FiberProperties::alpha1)
+      .def_rw("alpha2", &fibers::FiberProperties::alpha2)
+      .def_rw("aspect_ratio", &fibers::FiberProperties::aspect_ratio)
+      .def_rw("volume_fraction", &fibers::FiberProperties::volume_fraction)
+      .def_static(
+          "isotropic_glass",
+          &fibers::FiberProperties::isotropic_glass,
+          nb::arg("E"),
+          nb::arg("nu"),
+          nb::arg("alpha"),
+          nb::arg("aspect_ratio"),
+          nb::arg("volume_fraction"));
+
+  nb::class_<fibers::StiffnessMatrix6x6>(m, "StiffnessMatrix6x6")
+      .def(nb::init<>())
+      .def("is_positive_definite", &fibers::StiffnessMatrix6x6::is_positive_definite, nb::arg("tol") = 0.0)
+      .def("min_eigenvalue", &fibers::StiffnessMatrix6x6::min_eigenvalue)
+      .def("to_row_major", &fibers::StiffnessMatrix6x6::to_row_major);
+
+  nb::class_<fibers::CTEVector6>(m, "CTEVector6")
+      .def(nb::init<>())
+      .def("alpha_xx", &fibers::CTEVector6::alpha_xx)
+      .def("alpha_yy", &fibers::CTEVector6::alpha_yy)
+      .def("alpha_zz", &fibers::CTEVector6::alpha_zz)
+      .def("gamma_xy", &fibers::CTEVector6::gamma_xy);
+
+  nb::class_<fibers::EffectiveProperties>(m, "EffectiveProperties")
+      .def_ro("C_eff", &fibers::EffectiveProperties::C_eff)
+      .def_ro("alpha_eff", &fibers::EffectiveProperties::alpha_eff);
+
+  m.def(
+      "homogenize_fiber_composite",
+      &fibers::homogenize,
+      nb::arg("mat"),
+      nb::arg("fib"),
+      nb::arg("A"),
+      nb::arg("closure") = fibers::ClosureModel::IBOF);
+
+  nb::class_<fibers::FiberFieldState>(m, "FiberFieldState")
+      .def_ro("num_cells", &fibers::FiberFieldState::num_cells)
+      .def("a11", [](const fibers::FiberFieldState& s) { return vec_to_numpy(s.host_a11()); })
+      .def("a22", [](const fibers::FiberFieldState& s) { return vec_to_numpy(s.host_a22()); })
+      .def("a33", [](const fibers::FiberFieldState& s) { return vec_to_numpy(s.host_a33()); })
+      .def("a12", [](const fibers::FiberFieldState& s) { return vec_to_numpy(s.host_a12()); })
+      .def("a13", [](const fibers::FiberFieldState& s) { return vec_to_numpy(s.host_a13()); })
+      .def("a23", [](const fibers::FiberFieldState& s) { return vec_to_numpy(s.host_a23()); });
+
+  nb::class_<fibers::FiberOrientationSolver>(m, "FiberOrientationSolver")
+      .def(
+          nb::init<const mesh::HybridMesh&, const fibers::OrientationParams&>(),
+          nb::arg("mesh"),
+          nb::arg("params") = fibers::OrientationParams{},
+          nb::keep_alive<1, 2>())
+      .def(
+          "initialize",
+          &fibers::FiberOrientationSolver::initialize,
+          nb::arg("A0") = fibers::SymTensor2::isotropic(),
+          nb::arg("L0") = -1.0)
+      .def(
+          "state",
+          nb::overload_cast<>(&fibers::FiberOrientationSolver::state, nb::const_),
+          nb::rv_policy::reference_internal);
+
+  // =========================================================================
+  // Dual-Fidelity Structural Warpage & Buckling FEM (Phase 4B)
+  // =========================================================================
+  nb::class_<fem::PatchDirichletBC>(m, "PatchDirichletBC")
+      .def(nb::init<>())
+      .def_rw("patch_name", &fem::PatchDirichletBC::patch_name)
+      .def_rw("fix_x", &fem::PatchDirichletBC::fix_x)
+      .def_rw("fix_y", &fem::PatchDirichletBC::fix_y)
+      .def_rw("fix_z", &fem::PatchDirichletBC::fix_z)
+      .def_rw("value", &fem::PatchDirichletBC::value);
+
+  nb::class_<fem::PatchTraction>(m, "PatchTraction")
+      .def(nb::init<>())
+      .def_rw("patch_name", &fem::PatchTraction::patch_name)
+      .def_rw("traction", &fem::PatchTraction::traction);
+
+  nb::class_<fem::WarpageSolverOptions>(m, "WarpageSolverOptions")
+      .def(nb::init<>())
+      .def_rw("auto_321_stabilization", &fem::WarpageSolverOptions::auto_321_stabilization);
+
+  nb::class_<fem::NonlinearSolverOptions>(m, "NonlinearSolverOptions")
+      .def(nb::init<>())
+      .def_rw("num_load_steps", &fem::NonlinearSolverOptions::num_load_steps)
+      .def_rw("max_newton_iters", &fem::NonlinearSolverOptions::max_newton_iters)
+      .def_rw("rel_force_tol", &fem::NonlinearSolverOptions::rel_force_tol)
+      .def_rw("rel_disp_tol", &fem::NonlinearSolverOptions::rel_disp_tol);
+
+  nb::class_<fem::BucklingOptions>(m, "BucklingOptions")
+      .def(nb::init<>())
+      .def_rw("num_modes", &fem::BucklingOptions::num_modes)
+      .def_rw("eig_tol", &fem::BucklingOptions::eig_tol);
+
+  nb::class_<fem::WarpageProblem>(m, "WarpageProblem")
+      .def(nb::init<>())
+      .def_rw("cell_C", &fem::WarpageProblem::cell_C)
+      .def_rw("cell_eps0", &fem::WarpageProblem::cell_eps0)
+      .def_rw("cell_sigma0", &fem::WarpageProblem::cell_sigma0)
+      .def_rw("patch_bcs", &fem::WarpageProblem::patch_bcs)
+      .def_rw("patch_tractions", &fem::WarpageProblem::patch_tractions)
+      .def_static(
+          "make_uniform_isotropic",
+          &fem::WarpageProblem::make_uniform_isotropic,
+          nb::arg("n_cells"),
+          nb::arg("E"),
+          nb::arg("nu"),
+          nb::arg("eps0") = fem::zero_vec6());
+
+  nb::class_<fem::WarpageResult>(m, "WarpageResult")
+      .def_ro("converged", &fem::WarpageResult::converged)
+      .def_ro("linear_iterations", &fem::WarpageResult::linear_iterations)
+      .def_ro("nonlinear_iterations", &fem::WarpageResult::nonlinear_iterations)
+      .def_ro("final_relative_residual", &fem::WarpageResult::final_relative_residual)
+      .def_ro("solver_used", &fem::WarpageResult::solver_used)
+      .def_ro("max_displacement", &fem::WarpageResult::max_displacement)
+      .def_ro("max_von_mises", &fem::WarpageResult::max_von_mises)
+      .def("ux", [](const fem::WarpageResult& r) { return vec_to_numpy(r.ux); })
+      .def("uy", [](const fem::WarpageResult& r) { return vec_to_numpy(r.uy); })
+      .def("uz", [](const fem::WarpageResult& r) { return vec_to_numpy(r.uz); })
+      .def("cell_von_mises", [](const fem::WarpageResult& r) { return vec_to_numpy(r.cell_von_mises); });
+
+  nb::class_<fem::BucklingResult>(m, "BucklingResult")
+      .def_ro("converged", &fem::BucklingResult::converged)
+      .def_ro("subspace_iterations", &fem::BucklingResult::subspace_iterations)
+      .def_ro("load_factors", &fem::BucklingResult::load_factors)
+      .def_ro("residual_norms", &fem::BucklingResult::residual_norms);
+
+  nb::class_<fem::WarpageSolver>(m, "WarpageSolver")
+      .def(nb::init<>())
+      .def(
+          "solve_linear",
+          &fem::WarpageSolver::solve_linear,
+          nb::arg("mesh"),
+          nb::arg("problem"),
+          nb::arg("opts") = fem::WarpageSolverOptions{})
+      .def(
+          "solve_nonlinear",
+          &fem::WarpageSolver::solve_nonlinear,
+          nb::arg("mesh"),
+          nb::arg("problem"),
+          nb::arg("opts") = fem::NonlinearSolverOptions{})
+      .def(
+          "solve_buckling",
+          &fem::WarpageSolver::solve_buckling,
+          nb::arg("mesh"),
+          nb::arg("problem"),
+          nb::arg("opts") = fem::BucklingOptions{});
 }

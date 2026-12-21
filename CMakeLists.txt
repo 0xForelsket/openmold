@@ -146,6 +146,32 @@ target_link_libraries(openmold_cooling PUBLIC
   openmold_linalg
 )
 
+add_library(openmold_fibers STATIC
+  core/fibers/src/orientation_solver.cpp
+  core/fibers/src/micromechanics.cpp
+)
+target_include_directories(openmold_fibers PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/fibers/include
+)
+target_link_libraries(openmold_fibers PUBLIC
+  openmold_common
+  openmold_mesh
+)
+
+add_library(openmold_fem STATIC
+  core/fem/src/elements.cpp
+  core/fem/src/viscoelastic.cpp
+  core/fem/src/warpage_solver.cpp
+)
+target_include_directories(openmold_fem PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/fem/include
+)
+target_link_libraries(openmold_fem PUBLIC
+  openmold_common
+  openmold_mesh
+  openmold_linalg
+)
+
 # --- Python SDK (nanobind, BSD-3-Clause) ---
 if(OPENMOLD_ENABLE_PYTHON)
   find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
@@ -171,6 +197,8 @@ if(OPENMOLD_ENABLE_PYTHON)
     openmold_mesher
     openmold_runners
     openmold_cooling
+    openmold_fibers
+    openmold_fem
   )
   set_target_properties(_openmold_core PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python/openmold"
@@ -263,4 +291,18 @@ if(OPENMOLD_BUILD_TESTS)
     Catch2::Catch2
   )
   catch_discover_tests(openmold_phase3_tests)
+
+  add_executable(openmold_phase4_tests
+    vv/phase4/test_main.cpp
+    vv/phase4/test_fibers.cpp
+    vv/phase4/test_warpage.cpp
+  )
+  target_link_libraries(openmold_phase4_tests PRIVATE
+    openmold_mesh
+    openmold_linalg
+    openmold_fibers
+    openmold_fem
+    Catch2::Catch2
+  )
+  catch_discover_tests(openmold_phase4_tests)
 endif()
