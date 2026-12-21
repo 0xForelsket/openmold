@@ -231,6 +231,13 @@ if(OPENMOLD_ENABLE_PYTHON)
       COPYONLY
     )
   endforeach()
+  foreach(_opt_py __init__.py gate_advisor.py runner_balancer.py doe_bayesian.py warpage_compensation.py)
+    configure_file(
+      ${CMAKE_CURRENT_SOURCE_DIR}/python/openmold/opt/${_opt_py}
+      ${CMAKE_BINARY_DIR}/python/openmold/opt/${_opt_py}
+      COPYONLY
+    )
+  endforeach()
 endif()
 
 # --- Verification & Validation Tests (Catch2, BSL-1.0) ---

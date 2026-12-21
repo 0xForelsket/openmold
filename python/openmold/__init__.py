@@ -1,6 +1,6 @@
 """OpenMold Python SDK — GPU-portable 3D injection molding simulation core."""
 
-from . import materials
+from . import materials, opt
 from ._openmold_core import (
     AMGOptions,
     AssistFluidType,
@@ -251,6 +251,7 @@ __all__ = [
     "make_power_law_fluid",
     "make_thin_wall_blm_prism_mesh",
     "materials",
+    "opt",
     "solve_thin_wall_conduction",
     "write_vtu",
     "write_xdmf_binary",

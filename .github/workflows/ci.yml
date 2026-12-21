@@ -32,7 +32,10 @@ jobs:
             ninja-build \
             python3-dev \
             python3-numpy \
-            python3-pytest
+            python3-pytest \
+            python3-fastapi \
+            python3-pydantic \
+            python3-yaml
 
       - name: Configure CMake (cpu-openmp)
         run: cmake --preset cpu-openmp
@@ -40,10 +43,10 @@ jobs:
       - name: Build OpenMold (cpu-openmp)
         run: cmake --build --preset cpu-openmp --parallel
 
-      - name: Run CTest C++ V&V suite
+      - name: Run CTest C++ V&V suite (Phases 0-5)
         run: ctest --preset cpu-openmp --output-on-failure
 
-      - name: Run Pytest Python SDK & V&V suite
+      - name: Run Pytest Python SDK, Optimization & Daemon V&V suite (Phases 0, 1, 6)
         run: |
-          PYTHONPATH="${GITHUB_WORKSPACE}/build/cpu-openmp/python:${GITHUB_WORKSPACE}/python" \
-            python3 -m pytest -v vv/phase0 vv/phase1
+          PYTHONPATH="${GITHUB_WORKSPACE}/build/cpu-openmp/python:${GITHUB_WORKSPACE}/python:${GITHUB_WORKSPACE}" \
+            python3 -m pytest -v vv/phase0 vv/phase1 vv/phase6

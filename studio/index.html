@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OpenMold Studio — WebGPU Injection Molding CAE</title>
+    <link rel="stylesheet" href="./src/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="studio-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark">OM</span>
+          <div>
+            <div class="brand-title">OpenMold Studio</div>
+            <div class="brand-sub">3D F+P+C+W WebGPU Pre/Post &amp; Telemetry</div>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <label class="daemon-input">
+            <span>Daemon</span>
+            <input id="daemon-url" type="text" value="http://127.0.0.1:8765" />
+          </label>
+          <button id="btn-connect" class="btn btn-secondary">Connect</button>
+          <span id="daemon-status" class="status-pill status-offline">Offline</span>
+          <button id="btn-run-sim" class="btn btn-primary">Run Simulation</button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <aside class="sidebar sidebar-left">
+          <nav class="panel-tabs" role="tablist">
+            <button class="tab-btn active" data-tab="gates">Gates</button>
+            <button class="tab-btn" data-tab="materials">Material</button>
+            <button class="tab-btn" data-tab="press">Press</button>
+          </nav>
+
+          <!-- Gate Placement Panel -->
+          <section id="panel-gates" class="panel active">
+            <h2>Geometry &amp; Gate Placement</h2>
+            <div class="form-grid">
+              <label>
+                Part Preset
+                <select id="geom-kind">
+                  <option value="plate">Thin-Wall Plate (120 x 80 x 2.2 mm)</option>
+                  <option value="box_shell">Enclosure Shell (100 x 60 x 30 mm)</option>
+                </select>
+              </label>
+              <label>
+                Wall Thickness (mm)
+                <input id="geom-thickness" type="number" min="0.5" max="10" step="0.1" value="2.2" />
+              </label>
+            </div>
+
+            <div class="action-row">
+              <button id="btn-toggle-pick" class="btn btn-secondary">Click Mesh to Place Gate</button>
+              <button id="btn-gate-advisor" class="btn btn-accent">Gate Advisor</button>
+            </div>
+            <p class="hint">Click on the 3D surface when pick mode is active, or run Gate Advisor to compute flow-resistance suitability.</p>
+
+            <div class="gate-list-header">
+              <span>Active Injection Gates</span>
+              <button id="btn-clear-gates" class="btn-link">Reset Center</button>
+            </div>
+            <ul id="gate-list" class="gate-list"></ul>
+          </section>
+
+          <!-- Material Selection Panel -->
+          <section id="panel-materials" class="panel">
+            <h2>OPMS Material Catalog</h2>
+            <label>
+              Selected Resin
+              <select id="material-select"></select>
+            </label>
+            <div id="material-card" class="info-card"></div>
+          </section>
+
+          <!-- Press Profiles Panel -->
+          <section id="panel-press" class="panel">
+            <h2>Machine &amp; Press Profile</h2>
+            <div class="form-grid">
+              <label>
+                Melt Temp (°C)
+                <input id="proc-tmelt" type="number" min="150" max="380" step="1" value="240" />
+              </label>
+              <label>
+                Mold Temp (°C)
+                <input id="proc-tmold" type="number" min="20" max="180" step="1" value="60" />
+              </label>
+              <label>
+                Fill Time (s)
+                <input id="proc-tfill" type="number" min="0.2" max="15" step="0.1" value="1.4" />
+              </label>
+              <label>
+                V/P Switchover (%)
+                <input id="proc-vp" type="number" min="80" max="100" step="0.5" value="98.0" />
+              </label>
+              <label>
+                Packing Pressure (MPa)
+                <input id="proc-ppack" type="number" min="10" max="200" step="1" value="62" />
+              </label>
+              <label>
+                Packing Time (s)
+                <input id="proc-tpack" type="number" min="0.5" max="60" step="0.5" value="6.0" />
+              </label>
+              <label>
+                Cooling Time (s)
+                <input id="proc-tcool" type="number" min="1" max="120" step="1" value="14" />
+              </label>
+              <label>
+                Max Clamp Limit (kN)
+                <input id="proc-clamp" type="number" min="50" max="50000" step="50" value="1500" />
+              </label>
+            </div>
+          </section>
+        </aside>
+
+        <!-- Central WebGPU 3D Viewport -->
+        <section class="viewport-stage">
+          <canvas id="webgpu-canvas" class="viewport-canvas"></canvas>
+
+          <div class="viewport-hud-top">
+            <div class="badge" id="renderer-badge">Initializing WebGPU…</div>
+            <div class="camera-presets">
+              <button data-cam="iso">Iso</button>
+              <button data-cam="top">Top</button>
+              <button data-cam="front">Front</button>
+              <button data-cam="right">Right</button>
+              <button data-cam="reset">Reset</button>
+            </div>
+          </div>
+
+          <div class="colorbar-hud">
+            <div class="colorbar-title" id="colorbar-title">Fill Time (s)</div>
+            <div class="colorbar-row">
+              <span id="colorbar-min">0.00</span>
+              <div id="colorbar-gradient" class="colorbar-gradient"></div>
+              <span id="colorbar-max">1.40</span>
+            </div>
+          </div>
+
+          <div class="viewport-hud-bottom">
+            <span>Drag: Orbit</span>
+            <span>Shift+Drag / Right-Drag: Pan</span>
+            <span>Wheel: Zoom</span>
+            <span id="job-progress-text">Idle</span>
+          </div>
+        </section>
+
+        <!-- Right Sidebar: Post-Processing & Live Telemetry -->
+        <aside class="sidebar sidebar-right">
+          <section class="panel active">
+            <h2>Post-Processing Fields</h2>
+            <div class="form-grid">
+              <label>
+                Scalar Field
+                <select id="field-select">
+                  <option value="fill_time_s">Fill Time (s)</option>
+                  <option value="pressure_MPa">Cavity Pressure (MPa)</option>
+                  <option value="temperature_K">Melt Temperature (K)</option>
+                  <option value="frozen_layer_frac">Frozen Layer Fraction</option>
+                  <option value="warpage_mag_mm">Warpage Magnitude (mm)</option>
+                  <option value="gate_suitability">Gate Suitability Score</option>
+                </select>
+              </label>
+              <label>
+                Colormap
+                <select id="colormap-select">
+                  <option value="0">Turbo (Perceptual)</option>
+                  <option value="1">Viridis</option>
+                  <option value="2">Thermal Inferno</option>
+                  <option value="3">Coolwarm Diverging</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="slider-block">
+              <div class="slider-header">
+                <span>Warpage Exaggeration</span>
+                <strong id="warp-scale-label">8.0x</strong>
+              </div>
+              <input id="warp-scale" type="range" min="0" max="25" step="0.5" value="8" />
+            </div>
+
+            <div class="toggle-row">
+              <label class="checkbox-label">
+                <input id="toggle-warp-anim" type="checkbox" checked />
+                Animate Warpage
+              </label>
+              <label class="checkbox-label">
+                <input id="toggle-nominal-ghost" type="checkbox" checked />
+                Nominal CAD Overlay
+              </label>
+            </div>
+
+            <div class="kpi-grid" id="kpi-grid">
+              <div class="kpi"><span class="kpi-label">Peak Pressure</span><strong id="kpi-pressure">--</strong></div>
+              <div class="kpi"><span class="kpi-label">Peak Clamp</span><strong id="kpi-clamp">--</strong></div>
+              <div class="kpi"><span class="kpi-label">Max Warpage</span><strong id="kpi-warp">--</strong></div>
+              <div class="kpi"><span class="kpi-label">Flatness</span><strong id="kpi-flatness">--</strong></div>
+            </div>
+          </section>
+
+          <section class="panel active telemetry-panel">
+            <div class="telemetry-header">
+              <h2>Live Telemetry</h2>
+              <span id="telemetry-stage" class="stage-tag">Standby</span>
+            </div>
+            <div class="telemetry-metrics">
+              <div><span>Fill</span><strong id="live-fill">0.0%</strong></div>
+              <div><span>Pressure</span><strong id="live-pressure">0.0 MPa</strong></div>
+              <div><span>Clamp</span><strong id="live-clamp">0.0 kN</strong></div>
+            </div>
+            <canvas id="telemetry-chart" class="telemetry-chart" width="320" height="170"></canvas>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

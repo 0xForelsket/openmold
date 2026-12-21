@@ -1,0 +1,23 @@
+{
+  "name": "openmold-studio",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenMold WebGPU Studio UI — 3D Injection Molding Pre/Post-Processing & Live Telemetry",
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview --port 4173",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0",
+    "@webgpu/types": "^0.1.50",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6"
+  }
+}
