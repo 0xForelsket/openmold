@@ -1,0 +1,69 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "cpu-openmp",
+      "displayName": "CPU OpenMP (Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cpu-openmp",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "Kokkos_ENABLE_OPENMP": "ON",
+        "Kokkos_ENABLE_SERIAL": "ON",
+        "OPENMOLD_ENABLE_PYTHON": "ON",
+        "OPENMOLD_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "cpu-serial",
+      "displayName": "CPU Serial (Debug)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cpu-serial",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "Kokkos_ENABLE_OPENMP": "OFF",
+        "Kokkos_ENABLE_SERIAL": "ON",
+        "OPENMOLD_ENABLE_PYTHON": "ON",
+        "OPENMOLD_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "cuda",
+      "displayName": "NVIDIA CUDA GPU (Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cuda",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "Kokkos_ENABLE_CUDA": "ON",
+        "Kokkos_ENABLE_CUDA_LAMBDA": "ON",
+        "Kokkos_ENABLE_OPENMP": "ON",
+        "OPENMOLD_ENABLE_PYTHON": "ON",
+        "OPENMOLD_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "rocm",
+      "displayName": "AMD ROCm HIP GPU (Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/rocm",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "Kokkos_ENABLE_HIP": "ON",
+        "Kokkos_ENABLE_OPENMP": "ON",
+        "OPENMOLD_ENABLE_PYTHON": "ON",
+        "OPENMOLD_BUILD_TESTS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "cpu-openmp", "configurePreset": "cpu-openmp" },
+    { "name": "cpu-serial", "configurePreset": "cpu-serial" },
+    { "name": "cuda", "configurePreset": "cuda" },
+    { "name": "rocm", "configurePreset": "rocm" }
+  ],
+  "testPresets": [
+    { "name": "cpu-openmp", "configurePreset": "cpu-openmp" },
+    { "name": "cpu-serial", "configurePreset": "cpu-serial" },
+    { "name": "cuda", "configurePreset": "cuda" }
+  ]
+}

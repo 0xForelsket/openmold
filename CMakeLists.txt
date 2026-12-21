@@ -1,0 +1,124 @@
+cmake_minimum_required(VERSION 3.28)
+project(OpenMold VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+option(OPENMOLD_ENABLE_MPI "Enable MPI distributed multi-GPU/CPU parallelism" OFF)
+option(OPENMOLD_ENABLE_PYTHON "Build nanobind Python SDK" ON)
+option(OPENMOLD_BUILD_TESTS "Build Catch2 Phase 0 V&V test suite" ON)
+
+include(FetchContent)
+
+# --- Kokkos (Apache-2.0 with LLVM Exception) ---
+set(Kokkos_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+set(Kokkos_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  Kokkos
+  GIT_REPOSITORY https://github.com/kokkos/kokkos.git
+  GIT_TAG 5.3.1
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(Kokkos)
+
+# --- Optional MPI ---
+if(OPENMOLD_ENABLE_MPI)
+  find_package(MPI REQUIRED COMPONENTS CXX)
+endif()
+
+# --- Common Header-Only Interface Library ---
+add_library(openmold_common INTERFACE)
+target_include_directories(openmold_common INTERFACE
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/common/include
+)
+target_link_libraries(openmold_common INTERFACE Kokkos::kokkos)
+if(OPENMOLD_ENABLE_MPI)
+  target_compile_definitions(openmold_common INTERFACE OPENMOLD_HAS_MPI=1)
+  target_link_libraries(openmold_common INTERFACE MPI::MPI_CXX)
+endif()
+
+# --- Core Libraries ---
+add_library(openmold_mesh STATIC
+  core/mesh/src/mesh.cpp
+  core/mesh/src/blm_generators.cpp
+)
+target_include_directories(openmold_mesh PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/mesh/include
+)
+target_link_libraries(openmold_mesh PUBLIC openmold_common)
+
+add_library(openmold_linalg STATIC
+  core/linalg/src/amg.cpp
+)
+target_include_directories(openmold_linalg PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/linalg/include
+)
+target_link_libraries(openmold_linalg PUBLIC openmold_common openmold_mesh)
+
+add_library(openmold_io STATIC
+  core/io/src/vtk_xdmf_writer.cpp
+)
+target_include_directories(openmold_io PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/io/include
+)
+target_link_libraries(openmold_io PUBLIC openmold_mesh)
+
+# --- Python SDK (nanobind, BSD-3-Clause) ---
+if(OPENMOLD_ENABLE_PYTHON)
+  find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
+  FetchContent_Declare(
+    nanobind
+    GIT_REPOSITORY https://github.com/wjakob/nanobind.git
+    GIT_TAG v2.9.2
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(nanobind)
+
+  nanobind_add_module(_openmold_core
+    python/bindings.cpp
+  )
+  target_link_libraries(_openmold_core PRIVATE
+    openmold_mesh
+    openmold_linalg
+    openmold_io
+  )
+  set_target_properties(_openmold_core PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python/openmold"
+  )
+  configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/openmold/__init__.py
+    ${CMAKE_BINARY_DIR}/python/openmold/__init__.py
+    COPYONLY
+  )
+endif()
+
+# --- Phase 0 Verification & Validation Tests (Catch2, BSL-1.0) ---
+if(OPENMOLD_BUILD_TESTS)
+  enable_testing()
+  FetchContent_Declare(
+    Catch2
+    GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+    GIT_TAG v3.9.1
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(Catch2)
+  list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
+  include(Catch)
+
+  add_executable(openmold_phase0_tests
+    vv/phase0/test_main.cpp
+    vv/phase0/test_mesh.cpp
+    vv/phase0/test_linalg_amg.cpp
+    vv/phase0/test_fvm_poisson_vv.cpp
+  )
+  target_link_libraries(openmold_phase0_tests PRIVATE
+    openmold_mesh
+    openmold_linalg
+    openmold_io
+    Catch2::Catch2
+  )
+  catch_discover_tests(openmold_phase0_tests)
+endif()
