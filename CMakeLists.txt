@@ -131,6 +131,21 @@ target_link_libraries(openmold_runners PUBLIC
   openmold_materials
 )
 
+add_library(openmold_cooling STATIC
+  core/cooling/src/pipe_network.cpp
+  core/cooling/src/cht_solver.cpp
+  core/cooling/src/bem_solver.cpp
+  core/cooling/src/multi_cycle.cpp
+)
+target_include_directories(openmold_cooling PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/cooling/include
+)
+target_link_libraries(openmold_cooling PUBLIC
+  openmold_common
+  openmold_mesh
+  openmold_linalg
+)
+
 # --- Python SDK (nanobind, BSD-3-Clause) ---
 if(OPENMOLD_ENABLE_PYTHON)
   find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
@@ -155,6 +170,7 @@ if(OPENMOLD_ENABLE_PYTHON)
     openmold_cad
     openmold_mesher
     openmold_runners
+    openmold_cooling
   )
   set_target_properties(_openmold_core PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python/openmold"
@@ -235,4 +251,16 @@ if(OPENMOLD_BUILD_TESTS)
     Catch2::Catch2
   )
   catch_discover_tests(openmold_phase2_tests)
+
+  add_executable(openmold_phase3_tests
+    vv/phase3/test_main.cpp
+    vv/phase3/test_cooling.cpp
+  )
+  target_link_libraries(openmold_phase3_tests PRIVATE
+    openmold_mesh
+    openmold_linalg
+    openmold_cooling
+    Catch2::Catch2
+  )
+  catch_discover_tests(openmold_phase3_tests)
 endif()

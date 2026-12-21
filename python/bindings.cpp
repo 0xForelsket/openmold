@@ -7,6 +7,10 @@
 
 #include <openmold/cad/surface_mesh.hpp>
 #include <openmold/cad/usd_brep_adapter.hpp>
+#include <openmold/cooling/bem_solver.hpp>
+#include <openmold/cooling/cht_solver.hpp>
+#include <openmold/cooling/multi_cycle.hpp>
+#include <openmold/cooling/pipe_network.hpp>
 #include <openmold/fvm/fields.hpp>
 #include <openmold/fvm/fill_pack_solver.hpp>
 #include <openmold/io/vtk_xdmf_writer.hpp>
@@ -995,4 +999,226 @@ NB_MODULE(_openmold_core, m) {
       .def("solve_steady", &runners::RunnerNetworkSolver::solve_steady)
       .def("step", &runners::RunnerNetworkSolver::step, nb::arg("dt"))
       .def("gate_states", &runners::RunnerNetworkSolver::gate_states);
+
+  // =========================================================================
+  // Dual Mold Cooling: PipeNetwork, 3D CHT, H-Matrix BEM, AA(2) Multi-Cycle (Phase 3)
+  // =========================================================================
+  nb::class_<cooling::CoolantProperties>(m, "CoolantProperties")
+      .def(nb::init<>())
+      .def_rw("name", &cooling::CoolantProperties::name)
+      .def_rw("density", &cooling::CoolantProperties::density)
+      .def_rw("viscosity", &cooling::CoolantProperties::viscosity)
+      .def_rw("specific_heat", &cooling::CoolantProperties::specific_heat)
+      .def_rw("conductivity", &cooling::CoolantProperties::conductivity)
+      .def("prandtl", &cooling::CoolantProperties::prandtl)
+      .def_static("water", &cooling::CoolantProperties::water, nb::arg("temp_K") = 313.15)
+      .def_static(
+          "ethylene_glycol_water",
+          &cooling::CoolantProperties::ethylene_glycol_water,
+          nb::arg("glycol_mass_frac") = 0.30,
+          nb::arg("temp_K") = 313.15)
+      .def_static("thermal_oil", &cooling::CoolantProperties::thermal_oil, nb::arg("temp_K") = 413.15);
+
+  nb::enum_<cooling::PipeNodeBC>(m, "PipeNodeBC")
+      .value("Internal", cooling::PipeNodeBC::Internal)
+      .value("FixedPressure", cooling::PipeNodeBC::FixedPressure)
+      .value("FixedFlow", cooling::PipeNodeBC::FixedFlow);
+
+  nb::class_<cooling::PipeSegment>(m, "PipeSegment")
+      .def(nb::init<>())
+      .def_static(
+          "make_pipe",
+          &cooling::PipeSegment::make_pipe,
+          nb::arg("start"),
+          nb::arg("end"),
+          nb::arg("diameter"),
+          nb::arg("length") = 0.0,
+          nb::arg("roughness") = 1.5e-5,
+          nb::arg("minor_K") = 0.0,
+          nb::arg("name") = "")
+      .def_static(
+          "make_baffle",
+          &cooling::PipeSegment::make_baffle,
+          nb::arg("start"),
+          nb::arg("end"),
+          nb::arg("bore_diameter"),
+          nb::arg("blade_thickness"),
+          nb::arg("blade_length"),
+          nb::arg("roughness") = 1.5e-5,
+          nb::arg("turn_loss_K") = 2.5,
+          nb::arg("name") = "")
+      .def_static(
+          "make_bubbler",
+          &cooling::PipeSegment::make_bubbler,
+          nb::arg("start"),
+          nb::arg("end"),
+          nb::arg("bore_diameter"),
+          nb::arg("inner_tube_od"),
+          nb::arg("height"),
+          nb::arg("roughness") = 1.5e-5,
+          nb::arg("turn_loss_K") = 3.0,
+          nb::arg("name") = "");
+
+  nb::class_<cooling::SegmentResult>(m, "PipeSegmentResult")
+      .def_ro("flow_rate_m3s", &cooling::SegmentResult::flow_rate_m3s)
+      .def_ro("pressure_drop_Pa", &cooling::SegmentResult::pressure_drop_Pa)
+      .def_ro("reynolds", &cooling::SegmentResult::reynolds)
+      .def_ro("nusselt", &cooling::SegmentResult::nusselt)
+      .def_ro("htc_W_m2K", &cooling::SegmentResult::htc_W_m2K)
+      .def_ro("temp_in_K", &cooling::SegmentResult::temp_in_K)
+      .def_ro("temp_out_K", &cooling::SegmentResult::temp_out_K)
+      .def_ro("is_turbulent", &cooling::SegmentResult::is_turbulent);
+
+  nb::class_<cooling::PipeNetworkResult>(m, "PipeNetworkResult")
+      .def_ro("converged", &cooling::PipeNetworkResult::converged)
+      .def_ro("newton_iterations", &cooling::PipeNetworkResult::newton_iterations)
+      .def_ro("max_nodal_mass_residual_m3s", &cooling::PipeNetworkResult::max_nodal_mass_residual_m3s)
+      .def_ro("total_inflow_m3s", &cooling::PipeNetworkResult::total_inflow_m3s)
+      .def_ro("total_pressure_drop_Pa", &cooling::PipeNetworkResult::total_pressure_drop_Pa)
+      .def_ro("total_heat_removed_W", &cooling::PipeNetworkResult::total_heat_removed_W)
+      .def_ro("segments", &cooling::PipeNetworkResult::segments);
+
+  nb::class_<cooling::PipeNetwork>(m, "PipeNetwork")
+      .def(nb::init<>())
+      .def(
+          "add_node",
+          &cooling::PipeNetwork::add_node,
+          nb::arg("pos"),
+          nb::arg("bc") = cooling::PipeNodeBC::Internal,
+          nb::arg("bc_value") = 0.0,
+          nb::arg("inlet_temp_K") = 313.15,
+          nb::arg("name") = "")
+      .def("add_segment", &cooling::PipeNetwork::add_segment, nb::arg("seg"))
+      .def("num_nodes", &cooling::PipeNetwork::num_nodes)
+      .def("num_segments", &cooling::PipeNetwork::num_segments)
+      .def(
+          "solve",
+          [](const cooling::PipeNetwork& self, const cooling::CoolantProperties& fluid) {
+            return self.solve(fluid);
+          },
+          nb::arg("fluid"));
+
+  nb::class_<cooling::ThermalMaterial>(m, "ThermalMaterial")
+      .def(nb::init<>())
+      .def_rw("name", &cooling::ThermalMaterial::name)
+      .def_rw("k", &cooling::ThermalMaterial::k)
+      .def_rw("rho", &cooling::ThermalMaterial::rho)
+      .def_rw("cp", &cooling::ThermalMaterial::cp)
+      .def_static("p20_steel", &cooling::ThermalMaterial::p20_steel)
+      .def_static("h13_steel", &cooling::ThermalMaterial::h13_steel)
+      .def_static("becu_insert", &cooling::ThermalMaterial::becu_insert)
+      .def_static("polymer_abs", &cooling::ThermalMaterial::polymer_abs)
+      .def_static("polymer_pp", &cooling::ThermalMaterial::polymer_pp);
+
+  nb::class_<cooling::ThermalPatchBC>(m, "ThermalPatchBC")
+      .def(nb::init<>())
+      .def_static("make_adiabatic", &cooling::ThermalPatchBC::make_adiabatic)
+      .def_static("make_dirichlet", &cooling::ThermalPatchBC::make_dirichlet, nb::arg("T_K"))
+      .def_static("make_neumann", &cooling::ThermalPatchBC::make_neumann, nb::arg("q_in_W_m2"))
+      .def_static(
+          "make_robin",
+          &cooling::ThermalPatchBC::make_robin,
+          nb::arg("h_W_m2K"),
+          nb::arg("T_inf_K"),
+          nb::arg("eps") = 0.0)
+      .def_static("make_pipe_coupled", &cooling::ThermalPatchBC::make_pipe_coupled, nb::arg("seg_id"));
+
+  nb::class_<cooling::CHTSolveResult>(m, "CHTSolveResult")
+      .def_ro("converged", &cooling::CHTSolveResult::converged)
+      .def_ro("linear_iterations", &cooling::CHTSolveResult::linear_iterations)
+      .def_ro("relative_residual", &cooling::CHTSolveResult::relative_residual)
+      .def_ro("min_temp_K", &cooling::CHTSolveResult::min_temp_K)
+      .def_ro("max_temp_K", &cooling::CHTSolveResult::max_temp_K)
+      .def("temperature", [](const cooling::CHTSolveResult& self) {
+        return vec_to_numpy(self.host_temperature);
+      });
+
+  nb::class_<cooling::CHTSolver>(m, "CHTSolver")
+      .def(nb::init<const mesh::HybridMesh&>(), nb::arg("mesh"), nb::keep_alive<1, 2>())
+      .def("set_region_material", &cooling::CHTSolver::set_region_material, nb::arg("region_id"), nb::arg("mat"))
+      .def("set_cell_regions", &cooling::CHTSolver::set_cell_regions, nb::arg("cell_region_ids"))
+      .def(
+          "set_interface_contact_resistance",
+          &cooling::CHTSolver::set_interface_contact_resistance,
+          nb::arg("region_a"),
+          nb::arg("region_b"),
+          nb::arg("R_c_m2K_W"))
+      .def(
+          "set_patch_bc",
+          nb::overload_cast<const std::string&, cooling::ThermalPatchBC>(&cooling::CHTSolver::set_patch_bc),
+          nb::arg("patch_name"),
+          nb::arg("bc"))
+      .def("solve_steady", [](const cooling::CHTSolver& self) { return self.solve_steady(); });
+
+  nb::class_<cooling::BEMSurfaceMesh>(m, "BEMSurfaceMesh")
+      .def(nb::init<>())
+      .def("num_panels", &cooling::BEMSurfaceMesh::num_panels)
+      .def("total_area", &cooling::BEMSurfaceMesh::total_area)
+      .def_static(
+          "from_hybrid_mesh_boundary",
+          &cooling::BEMSurfaceMesh::from_hybrid_mesh_boundary,
+          nb::arg("mesh"))
+      .def_static(
+          "make_box",
+          &cooling::BEMSurfaceMesh::make_box,
+          nb::arg("lx"),
+          nb::arg("ly"),
+          nb::arg("lz"),
+          nb::arg("nx"),
+          nb::arg("ny"),
+          nb::arg("nz"));
+
+  nb::class_<cooling::BEMPatchBC>(m, "BEMPatchBC")
+      .def(nb::init<>())
+      .def_static("make_dirichlet", &cooling::BEMPatchBC::make_dirichlet, nb::arg("T_K"))
+      .def_static("make_neumann", &cooling::BEMPatchBC::make_neumann, nb::arg("q_in_W_m2"))
+      .def_static(
+          "make_robin",
+          &cooling::BEMPatchBC::make_robin,
+          nb::arg("h_W_m2K"),
+          nb::arg("T_inf_K"));
+
+  nb::class_<cooling::BEMOptions>(m, "BEMOptions")
+      .def(nb::init<>())
+      .def_rw("enable_hmatrix", &cooling::BEMOptions::enable_hmatrix)
+      .def_rw("aca_tol", &cooling::BEMOptions::aca_tol)
+      .def_rw("max_aca_rank", &cooling::BEMOptions::max_aca_rank);
+
+  nb::class_<cooling::BEMSolveResult>(m, "BEMSolveResult")
+      .def_ro("converged", &cooling::BEMSolveResult::converged)
+      .def_ro("fgmres_iterations", &cooling::BEMSolveResult::fgmres_iterations)
+      .def_ro("relative_residual", &cooling::BEMSolveResult::relative_residual)
+      .def_ro("net_heat_balance_W", &cooling::BEMSolveResult::net_heat_balance_W)
+      .def("panel_temp_K", [](const cooling::BEMSolveResult& self) {
+        return vec_to_numpy(self.panel_temp_K);
+      });
+
+  nb::class_<cooling::BEMSolver>(m, "BEMSolver")
+      .def(
+          nb::init<cooling::BEMSurfaceMesh, Real, cooling::BEMOptions>(),
+          nb::arg("surface"),
+          nb::arg("conductivity_k"),
+          nb::arg("opts") = cooling::BEMOptions{})
+      .def(
+          "set_patch_bc",
+          nb::overload_cast<const std::string&, cooling::BEMPatchBC>(&cooling::BEMSolver::set_patch_bc),
+          nb::arg("patch_name"),
+          nb::arg("bc"))
+      .def("solve", &cooling::BEMSolver::solve);
+
+  nb::enum_<cooling::CycleAccelerationMethod>(m, "CycleAccelerationMethod")
+      .value("Picard", cooling::CycleAccelerationMethod::Picard)
+      .value("Aitken", cooling::CycleAccelerationMethod::Aitken)
+      .value("Anderson", cooling::CycleAccelerationMethod::Anderson);
+
+  nb::class_<cooling::MultiCycleOptions>(m, "MultiCycleOptions")
+      .def(nb::init<>())
+      .def_rw("method", &cooling::MultiCycleOptions::method)
+      .def_rw("anderson_depth", &cooling::MultiCycleOptions::anderson_depth)
+      .def_rw("tol_linf_K", &cooling::MultiCycleOptions::tol_linf_K)
+      .def_rw("max_cycles", &cooling::MultiCycleOptions::max_cycles);
+
+  nb::class_<cooling::MultiCycleController>(m, "MultiCycleController")
+      .def(nb::init<cooling::MultiCycleOptions>(), nb::arg("opts") = cooling::MultiCycleOptions{})
+      .def("reset", &cooling::MultiCycleController::reset);
 }
