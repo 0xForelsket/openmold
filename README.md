@@ -24,7 +24,7 @@ Licensed under **Apache-2.0** (zero copyleft dependencies in core). See [docs/AR
 
 | Suite / Artifact | Status | Key Verified Metrics |
 | :--- | :---: | :--- |
-| **C++ Catch2 Suite (`ctest`, Phases 0–5)** | **71 / 71 PASSED (100%)** | Zero compiler warnings (`-std=c++20`, Kokkos 5.3.1 OpenMP). |
+| **C++ Catch2 Suite (`ctest`, Phases 0–5)** | **72 / 72 PASSED (100%)** | Zero compiler warnings (`-std=c++20`, Kokkos 5.3.1 OpenMP). |
 | **Python Pytest Suite (Phases 0, 1, 6)** | **23 / 23 PASSED (100%)** | Full `nanobind` C++/Python parity (`< 1e-10`), `openmold-fit`, `.udb` importer, E2E 3D Fill→Pack, optimization, FastAPI/WS daemon & WebGPU Studio checks. |
 | **Lean 4 Formal Verification (`research/lean/`)** | **53 / 53 Theorems (`0 sorry`)** | Lean 4.37.1 machine-checked proofs of AMG filtered nullspace/energy preservation (Thm A), VOF boundedness & exact mass conservation (Thm B), exact $O(1)$ exponential Prony stability (Thm C), Notay K-cycle uniform condition bound (Thm D), Lottes 4th-kind Chebyshev minimax bound (Thm E), Anderson/Aitken optimality (Thm F), and Cross-WLF tangent SPD / Recycled AMG / Nakamura log-hazard bounds (Thm G). Verified via `AxiomAudit.lean` (standard Lean axioms only). |
 | **Phase 0 — Anisotropic BLM AMG & Poisson** | Verified | 67:1–100:1 BLM prisms ($10^6\times$ frozen skin): **8–10 iters**, 2nd-order 3D Poisson GCI rates `2.008 / 2.002`, recycled AMG **8.6×–86× setup speedup** (`rel_diff = 3.8e-12`), scaled MP-AMG handles `1e-28` to `1e+40`. |
@@ -42,7 +42,7 @@ Licensed under **Apache-2.0** (zero copyleft dependencies in core). See [docs/AR
 See [`research/math/FUNDAMENTAL_SPEEDUPS.md`](research/math/FUNDAMENTAL_SPEEDUPS.md), [`research/math/BENCHMARK_REPORT.md`](research/math/BENCHMARK_REPORT.md), and [`research/lean/README.md`](research/lean/README.md):
 
 - **Notay AGMG K-Cycle + Lottes 4th-Kind Chebyshev + Recycled AMG (`core/linalg/`)**: up to **2.18×** single-solve speedup, **2.25×** lower operator complexity $C_{\text{op}}$, and **58×–86×** setup amortization across transient timesteps.
-- **Exact Analytical Cross-WLF Directional Tangent & QR-Filtered Anderson Acceleration**: **10.7×–12.8×** wall-clock speedup on 3D shear-thinning BLM solves (`128 -> 8` nonlinear iterations).
+- **Exact Analytical Cross-WLF Directional Tangent & QR-Filtered Anderson Acceleration (`core/fvm/`, default-on, toggle via `FillPackConfig`)**: 1D-benchmark **10.7×–12.8×** wall-clock speedup (`128 -> 8` nonlinear iterations); in the 3D `FillPackSolver` (Cross-WLF $n=0.28$ BLM slit) measured **3.1×** fewer nonlinear iterations isothermally (`104 -> 33`) and **4.8×** coupled Brinkman (`67 -> 14`), matching baseline Picard to `< 1e-6` (outer SIMPLE p-u coupling limits the 3D gain vs 1D).
 - **Multi-Cycle Mold Thermal AA(2–5)**: **4.7×–12.5×** fewer cycles to periodic thermal steady state.
 - **Exact $O(1)$-Memory Exponential Prony Integrator (`core/fem/`)**: **12.6×** speedup vs Backward Euler and **120×** faster / **66×** less RAM than Volterra convolution.
 - **Singularity-Free Nakamura Log-Hazard Reduction (`core/specialty/`)**: **50×** larger accurate timesteps with unconditional $\chi_r \in [0, 1)$.
@@ -56,7 +56,7 @@ See [`research/math/FUNDAMENTAL_SPEEDUPS.md`](research/math/FUNDAMENTAL_SPEEDUPS
 cmake --preset cpu-openmp
 cmake --build --preset cpu-openmp -j 4
 
-# 2. Run all 71 C++ Catch2 V&V tests (Phases 0-5)
+# 2. Run all 72 C++ Catch2 V&V tests (Phases 0-5)
 OMP_PROC_BIND=spread OMP_PLACES=threads ctest --preset cpu-openmp --output-on-failure
 
 # 3. Run all 23 Python SDK, OPMS, Optimization & Daemon V&V tests (Phases 0, 1, 6)

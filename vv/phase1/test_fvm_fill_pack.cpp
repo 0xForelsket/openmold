@@ -856,3 +856,154 @@ TEST_CASE("Tier-2 V&V: Dual-gate weld-line impingement & isolated air-trap detec
   REQUIRE(res_weld.num_weld_cells > 0);
   REQUIRE(res_weld.mass_conservation_rel_error < 1e-6);
 }
+
+TEST_CASE("Speedup #2 V&V: QR-Filtered Anderson AA(m) & Cross-WLF SPD Tangent (n=0.28 BLM slit)",
+          "[phase1][fvm][vv][speedup2][anderson][tangent]") {
+  const Real L = 0.04;
+  const Real W = 0.01;
+  const Real H = 0.002;
+  auto blm = make_thin_wall_blm_prism_mesh(3, 1, 8, 4, L, W, H, 1.25);
+
+  // Strongly shear-thinning Cross-WLF resin (n = 0.28, matching ABS/BENCHMARK_REPORT.md §2).
+  auto mat = make_generic_abs();
+  mat.cross_wlf.n = 0.28;
+
+  auto rel_l2 = [](const std::vector<Real>& a, const std::vector<Real>& b) {
+    Real num = 0.0, den = 1e-30;
+    for (size_t i = 0; i < a.size(); ++i) {
+      const Real d = a[i] - b[i];
+      num += d * d;
+      den += a[i] * a[i];
+    }
+    return std::sqrt(num / den);
+  };
+
+  SECTION("Isothermal strongly shear-thinning Cross-WLF (n = 0.28): Picard vs AA(4) vs SPD Tangent") {
+    const Real T_melt = 513.15;
+    const Real G = 2.2e8;
+    const Real dp = G * L;
+
+    SteadySlitOptions opts;
+    opts.max_outer_iters = 300;
+    opts.tol = 1e-9;
+    opts.T_init = T_melt;
+    opts.p_init = 0.5 * dp;
+    opts.solve_energy = false;
+
+    // 1. Baseline under-relaxed Picard
+    FillPackConfig cfg_picard;
+    cfg_picard.alpha_u = 1.0;
+    cfg_picard.alpha_p = 0.8;
+    cfg_picard.alpha_eta = 0.6;
+    cfg_picard.p_ambient = 0.0;
+    cfg_picard.use_anderson_acceleration = false;
+    cfg_picard.use_cross_wlf_tangent = false;
+    cfg_picard.use_recycled_amg = false;
+    cfg_picard.mom_rel_tol = 1e-11;
+    FillPackSolver solver_picard(blm, mat, cfg_picard);
+    configure_slit_bcs(solver_picard, dp, 0.0, T_melt);
+    const auto res_picard = solver_picard.solve_steady_slit_flow(opts);
+    REQUIRE(res_picard.converged);
+    const auto ux_picard = solver_picard.state().host_ux();
+
+    // 2. Pollock-Rebholz QR-Filtered Anderson AA(4) on Picard map
+    FillPackConfig cfg_aa = cfg_picard;
+    cfg_aa.use_anderson_acceleration = true;
+    cfg_aa.anderson_depth = 4;
+    cfg_aa.anderson_beta = 0.85;
+    cfg_aa.use_cross_wlf_tangent = false;
+    cfg_aa.use_recycled_amg = true;
+    FillPackSolver solver_aa(blm, mat, cfg_aa);
+    configure_slit_bcs(solver_aa, dp, 0.0, T_melt);
+    const auto res_aa = solver_aa.solve_steady_slit_flow(opts);
+    REQUIRE(res_aa.converged);
+    const auto ux_aa = solver_aa.state().host_ux();
+
+    // 3. Analytical SPD Cross-WLF Directional Tangent Newton + Recycled AMG (new default)
+    FillPackConfig cfg_tan = cfg_picard;
+    cfg_tan.use_anderson_acceleration = true;
+    cfg_tan.use_cross_wlf_tangent = true;
+    cfg_tan.use_recycled_amg = true;
+    cfg_tan.alpha_p = 1.0;
+    FillPackSolver solver_tan(blm, mat, cfg_tan);
+    configure_slit_bcs(solver_tan, dp, 0.0, T_melt);
+    const auto res_tan = solver_tan.solve_steady_slit_flow(opts);
+    REQUIRE(res_tan.converged);
+    const auto ux_tan = solver_tan.state().host_ux();
+
+    const Real err_aa = rel_l2(ux_picard, ux_aa);
+    const Real err_tan = rel_l2(ux_picard, ux_tan);
+    const Real red_aa = static_cast<Real>(res_picard.steps_taken) / std::max(res_aa.steps_taken, 1);
+    const Real red_tan =
+        static_cast<Real>(res_picard.steps_taken) / std::max(res_tan.steps_taken, 1);
+
+    std::cout << "[Speedup #2 Isothermal n=0.28] Picard=" << res_picard.steps_taken
+              << " iters | AA(4)=" << res_aa.steps_taken << " iters (" << red_aa
+              << "x, diff=" << err_aa << ") | SPD Tangent=" << res_tan.steps_taken
+              << " iters (" << red_tan << "x, diff=" << err_tan << ")\n";
+
+    REQUIRE(err_aa < 1e-6);
+    REQUIRE(err_tan < 1e-6);
+    REQUIRE(red_aa >= 3.0);
+    REQUIRE(red_tan >= 2.0);
+  }
+
+  SECTION("Coupled non-isothermal Cross-WLF (n = 0.28) Brinkman: Picard vs Tangent+AA(4)") {
+    const Real T_wall = 503.15;
+    const Real G = 6.5e7;
+    const Real dp = G * L;
+
+    SteadySlitOptions opts;
+    opts.max_outer_iters = 300;
+    opts.tol = 1e-8;
+    opts.T_init = T_wall;
+    opts.p_init = 0.5 * dp;
+    opts.solve_energy = true;
+    opts.include_viscous_heating = true;
+    opts.include_thermal_convection = false;
+
+    FillPackConfig cfg_picard;
+    cfg_picard.alpha_u = 1.0;
+    cfg_picard.alpha_p = 0.8;
+    cfg_picard.alpha_T = 0.6;
+    cfg_picard.alpha_eta = 0.5;
+    cfg_picard.p_ambient = 0.0;
+    cfg_picard.use_anderson_acceleration = false;
+    cfg_picard.use_cross_wlf_tangent = false;
+    cfg_picard.use_recycled_amg = false;
+    cfg_picard.mom_rel_tol = 1e-10;
+    FillPackSolver solver_picard(blm, mat, cfg_picard);
+    configure_slit_bcs(solver_picard, dp, 0.0, T_wall, false, T_wall);
+    const auto res_picard = solver_picard.solve_steady_slit_flow(opts);
+    REQUIRE(res_picard.converged);
+    const auto ux_picard = solver_picard.state().host_ux();
+    const auto T_picard = solver_picard.state().host_T();
+
+    FillPackConfig cfg_accel = cfg_picard;
+    cfg_accel.use_anderson_acceleration = true;
+    cfg_accel.anderson_depth = 4;
+    cfg_accel.anderson_beta = 0.85;
+    cfg_accel.use_cross_wlf_tangent = true;
+    cfg_accel.use_recycled_amg = true;
+    FillPackSolver solver_accel(blm, mat, cfg_accel);
+    configure_slit_bcs(solver_accel, dp, 0.0, T_wall, false, T_wall);
+    const auto res_accel = solver_accel.solve_steady_slit_flow(opts);
+    REQUIRE(res_accel.converged);
+    const auto ux_accel = solver_accel.state().host_ux();
+    const auto T_accel = solver_accel.state().host_T();
+
+    const Real err_u = rel_l2(ux_picard, ux_accel);
+    const Real err_T = rel_l2(T_picard, T_accel);
+    const Real red =
+        static_cast<Real>(res_picard.steps_taken) / std::max(res_accel.steps_taken, 1);
+
+    std::cout << "[Speedup #2 Coupled Brinkman n=0.28] Picard=" << res_picard.steps_taken
+              << " iters | Tangent+AA(4)=" << res_accel.steps_taken << " iters (" << red
+              << "x, u_diff=" << err_u << ", T_diff=" << err_T << ")\n";
+
+    REQUIRE(err_u < 1e-6);
+    REQUIRE(err_T < 1e-6);
+    REQUIRE(red >= 3.0);
+  }
+}
+

@@ -60,6 +60,15 @@ struct FillPackConfig {
   int max_lin_iters{300};
   bool use_mixed_precision_amg{false};
 
+  // Nonlinear rheology & recycled AMG acceleration (Lean 4 Theorems F & G)
+  bool use_anderson_acceleration{true};  // Pollock-Rebholz QR-filtered AA(m) on outer nonlinear loops
+  int anderson_depth{4};                 // Anderson history window m (recommended 3-5)
+  Real anderson_beta{0.85};              // Anderson mixing parameter beta in (0, 1]
+  Real anderson_sin_tol{1e-6};           // Thin-QR MGS angle guard sin(theta) >= sin_tol
+  Real anderson_gamma_cap{15.0};         // L1 norm cap on extrapolation weights ||gamma||_1
+  bool use_cross_wlf_tangent{true};      // Exact SPD Cross-WLF/Power-Law directional tangent Newton
+  bool use_recycled_amg{true};           // Two-tier AnisotropicAMG::update_values() reuse across iters
+
   // Multiphase VOF & air properties
   Real rho_air{1.2};          // [kg/m^3]
   Real eta_air{1.8e-5};       // [Pa*s]

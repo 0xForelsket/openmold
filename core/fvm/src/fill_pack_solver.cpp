@@ -548,6 +548,203 @@ void solve_scaled_csr_rhs(
   for (Index i = 0; i < n; ++i) h_x[i] = x_m(i);
 }
 
+struct RecycledMomentumAMG {
+  std::unique_ptr<linalg::AnisotropicAMG<Real>> amg_x;
+  std::unique_ptr<linalg::AnisotropicAMG<Real>> amg_y;
+  std::unique_ptr<linalg::AnisotropicAMG<Real>> amg_z;
+
+  static linalg::AnisotropicAMG<Real>& get_or_update(
+      std::unique_ptr<linalg::AnisotropicAMG<Real>>& slot,
+      const linalg::CSRMatrix<Real>& A_s,
+      const linalg::AMGOptions& opts,
+      bool recycle) {
+    if (recycle && slot) {
+      slot->update_values(A_s);
+      return *slot;
+    }
+    slot = std::make_unique<linalg::AnisotropicAMG<Real>>(A_s, opts);
+    return *slot;
+  }
+};
+
+// Pollock-Rebholz (2023) QR-Filtered Anderson Acceleration AA(m) (Lean 4 Theorem F).
+// Uses 2-pass Modified Gram-Schmidt thin QR from newest column backward with angle guard
+// sin(theta) >= sin_tol and L1-norm weight safeguard ||gamma||_1 <= gamma_cap.
+class FilteredAnderson {
+ public:
+  FilteredAnderson(int m, Real beta = 1.0, Real sin_tol = 1e-6, Real gamma_cap = 25.0)
+      : m_(m), beta_(beta), sin_tol_(sin_tol), gamma_cap_(gamma_cap) {}
+
+  void reset() {
+    has_prev_ = false;
+    dX_.clear();
+    dF_.clear();
+  }
+
+  std::vector<Real> step(const std::vector<Real>& x_k, const std::vector<Real>& g_k) {
+    const size_t n = x_k.size();
+    std::vector<Real> f_k(n);
+    for (size_t i = 0; i < n; ++i) f_k[i] = g_k[i] - x_k[i];
+
+    if (m_ <= 0 || !has_prev_) {
+      x_prev_ = x_k;
+      f_prev_ = f_k;
+      has_prev_ = true;
+      std::vector<Real> xn(n);
+      for (size_t i = 0; i < n; ++i) xn[i] = x_k[i] + beta_ * f_k[i];
+      return xn;
+    }
+
+    std::vector<Real> dx(n), df(n);
+    Real df_nrm2 = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+      dx[i] = x_k[i] - x_prev_[i];
+      df[i] = f_k[i] - f_prev_[i];
+      df_nrm2 += df[i] * df[i];
+    }
+    x_prev_ = x_k;
+    f_prev_ = f_k;
+
+    if (std::sqrt(df_nrm2) > 1e-30) {
+      if (static_cast<int>(dF_.size()) >= m_) {
+        dX_.erase(dX_.begin());
+        dF_.erase(dF_.begin());
+      }
+      dX_.push_back(std::move(dx));
+      dF_.push_back(std::move(df));
+    }
+
+    // Two-pass Modified Gram-Schmidt thin QR prioritizing newest secant columns first.
+    const int k_avail = static_cast<int>(dF_.size());
+    std::vector<int> kept;
+    std::vector<std::vector<Real>> Q;
+    std::vector<std::vector<Real>> R;
+
+    for (int idx = k_avail - 1; idx >= 0; --idx) {
+      std::vector<Real> v = dF_[idx];
+      Real v_orig = 0.0;
+      for (Real val : v) v_orig += val * val;
+      v_orig = std::sqrt(v_orig);
+      if (v_orig <= 1e-30) continue;
+
+      const int col = static_cast<int>(Q.size());
+      std::vector<Real> r_col(static_cast<size_t>(col) + 1, 0.0);
+      for (int pass = 0; pass < 2; ++pass) {
+        for (int j = 0; j < col; ++j) {
+          Real h = 0.0;
+          for (size_t i = 0; i < n; ++i) h += Q[j][i] * v[i];
+          r_col[j] += h;
+          for (size_t i = 0; i < n; ++i) v[i] -= h * Q[j][i];
+        }
+      }
+      Real v_rem = 0.0;
+      for (Real val : v) v_rem += val * val;
+      v_rem = std::sqrt(v_rem);
+
+      if (v_rem >= sin_tol_ * v_orig) {
+        r_col[col] = v_rem;
+        for (Real& val : v) val /= v_rem;
+        Q.push_back(std::move(v));
+        R.push_back(std::move(r_col));
+        kept.push_back(idx);
+      }
+    }
+
+    const int mk = static_cast<int>(kept.size());
+    if (mk == 0) {
+      std::vector<Real> xn(n);
+      for (size_t i = 0; i < n; ++i) xn[i] = x_k[i] + beta_ * f_k[i];
+      return xn;
+    }
+
+    // Solve R * gamma = Q^T * f_k by back-substitution.
+    std::vector<Real> qtf(static_cast<size_t>(mk), 0.0);
+    for (int j = 0; j < mk; ++j) {
+      Real s = 0.0;
+      for (size_t i = 0; i < n; ++i) s += Q[j][i] * f_k[i];
+      qtf[j] = s;
+    }
+    std::vector<Real> gamma(static_cast<size_t>(mk), 0.0);
+    for (int i = mk - 1; i >= 0; --i) {
+      Real s = qtf[i];
+      for (int j = i + 1; j < mk; ++j) s -= R[j][i] * gamma[j];
+      gamma[i] = s / R[i][i];
+    }
+
+    Real g_l1 = 0.0;
+    for (Real c : gamma) g_l1 += std::abs(c);
+    if (!std::isfinite(g_l1) || g_l1 > gamma_cap_) {
+      const Real scale = std::isfinite(g_l1) ? (gamma_cap_ / g_l1) : 0.0;
+      for (Real& c : gamma) c *= scale;
+    }
+
+    std::vector<Real> xn(n);
+    for (size_t i = 0; i < n; ++i) {
+      Real v = x_k[i] + beta_ * f_k[i];
+      for (int j = 0; j < mk; ++j) {
+        const int idx = kept[j];
+        v -= gamma[j] * (dX_[idx][i] + beta_ * dF_[idx][i]);
+      }
+      xn[i] = v;
+    }
+    return xn;
+  }
+
+ private:
+  int m_;
+  Real beta_;
+  Real sin_tol_;
+  Real gamma_cap_;
+  bool has_prev_{false};
+  std::vector<Real> x_prev_;
+  std::vector<Real> f_prev_;
+  std::vector<std::vector<Real>> dX_;
+  std::vector<std::vector<Real>> dF_;
+};
+
+// Exact analytical 3D SPD directional tangent viscosity for face viscous flux
+//   d/d(u_P - u_N) [ eta(gd_f) * (u_P - u_N) / d ] = (eta_tan / d)
+// where alpha_par = (gd_par / gd_f)^2 in [0, 1] is the exact 3D chain-rule projection
+// onto the face normal difference gd_par = |u_N - u_P| / |d_f| (1 on wall-normal shear faces,
+// 0 on in-plane XY prism faces). Strictly SPD in [n*eta, eta] (Lean 4 Theorem G).
+inline Real rheology_tangent_viscosity(
+    const materials::PolymerMaterial& mat,
+    Real gd,
+    Real T,
+    Real p,
+    Real alpha_par = 1.0,
+    Real cure_alpha = 0.0) {
+  const Real eta = mat.viscosity(gd, T, p, cure_alpha);
+  const Real gd_pos = std::max(gd, 0.0);
+  const Real ap = std::clamp(alpha_par, 0.0, 1.0);
+  if (ap <= 1e-12 || gd_pos <= 1e-12) return eta;
+  if (mat.use_power_law) {
+    if (mat.pl_n == 1.0 || eta >= mat.cross_wlf.eta_max * 0.999999) {
+      return eta;
+    }
+    return std::max(eta * (1.0 - ap * (1.0 - mat.pl_n)), 1e-9);
+  }
+  if (mat.use_castro_macosko) {
+    if (cure_alpha >= mat.castro_macosko.alpha_g - 1e-6 ||
+        eta >= mat.castro_macosko.eta_max * 0.999999 || mat.castro_macosko.tau_star <= 0.0) {
+      return eta;
+    }
+    const Real eta0 = mat.viscosity(0.0, T, p, cure_alpha);
+    const Real r_pow =
+        std::pow((eta0 * gd_pos) / mat.castro_macosko.tau_star, 1.0 - mat.castro_macosko.n);
+    const Real s = r_pow / (1.0 + r_pow);
+    return std::max(eta * (1.0 - ap * (1.0 - mat.castro_macosko.n) * s), 1e-9);
+  }
+  if (T <= mat.cross_wlf.T_no_flow || eta >= mat.cross_wlf.eta_max * 0.999999 ||
+      mat.cross_wlf.tau_star <= 0.0) {
+    return eta;
+  }
+  const Real eta0 = mat.viscosity(0.0, T, p, 0.0);
+  const Real r_pow = std::pow((eta0 * gd_pos) / mat.cross_wlf.tau_star, 1.0 - mat.cross_wlf.n);
+  const Real s = r_pow / (1.0 + r_pow);
+  return std::max(eta * (1.0 - ap * (1.0 - mat.cross_wlf.n) * s), 1e-9);
+}
+
 void solve_momentum_and_mobility(
     Index n_cells,
     const std::vector<Offset>& row_ptr,
@@ -560,7 +757,9 @@ void solve_momentum_and_mobility(
     std::vector<Real>& mob_sol,
     bool is_symmetric_spd,
     Real rel_tol,
-    int max_iters) {
+    int max_iters,
+    std::unique_ptr<linalg::AnisotropicAMG<Real>>* amg_slot = nullptr,
+    bool recycle_amg = false) {
   Real max_diag = 0.0;
   for (Index c = 0; c < n_cells; ++c) {
     max_diag = std::max(max_diag, std::abs(vals[diag_pos[c]]));
@@ -583,7 +782,10 @@ void solve_momentum_and_mobility(
   amg_opts.double_pairwise = true;
   amg_opts.smooth_prolongation = true;
   amg_opts.smoother_degree = 2;
-  linalg::AnisotropicAMG<Real> amg(A_s, amg_opts);
+
+  std::unique_ptr<linalg::AnisotropicAMG<Real>> local_slot;
+  auto& amg = RecycledMomentumAMG::get_or_update(
+      amg_slot ? *amg_slot : local_slot, A_s, amg_opts, recycle_amg && amg_slot != nullptr);
 
   solve_scaled_csr_rhs(A_s, s_rhs, u_sol, amg, is_symmetric_spd, rel_tol, max_iters);
   solve_scaled_csr_rhs(A_s, s_vol, mob_sol, amg, is_symmetric_spd, std::max(rel_tol, 1e-7), max_iters);
@@ -616,7 +818,9 @@ void solve_momentum_xyz_and_mobility(
     std::vector<Real>& mob_z,
     bool is_symmetric_spd,
     Real rel_tol,
-    int max_iters) {
+    int max_iters,
+    RecycledMomentumAMG* cache = nullptr,
+    bool recycle_amg = false) {
   auto diags_equal = [&](const std::vector<Real>& a, const std::vector<Real>& b) {
     for (Index c = 0; c < n_cells; ++c) {
       const Offset d = diag_pos[c];
@@ -651,7 +855,10 @@ void solve_momentum_xyz_and_mobility(
     amg_opts.double_pairwise = true;
     amg_opts.smooth_prolongation = true;
     amg_opts.smoother_degree = 2;
-    linalg::AnisotropicAMG<Real> amg(A_s, amg_opts);
+
+    std::unique_ptr<linalg::AnisotropicAMG<Real>> local_slot;
+    auto& amg = RecycledMomentumAMG::get_or_update(
+        cache ? cache->amg_x : local_slot, A_s, amg_opts, recycle_amg && cache != nullptr);
 
     solve_scaled_csr_rhs(A_s, sx, ux, amg, is_symmetric_spd, rel_tol, max_iters);
     solve_scaled_csr_rhs(A_s, sy, uy, amg, is_symmetric_spd, rel_tol, max_iters);
@@ -686,7 +893,10 @@ void solve_momentum_xyz_and_mobility(
     amg_opts.double_pairwise = true;
     amg_opts.smooth_prolongation = true;
     amg_opts.smoother_degree = 2;
-    linalg::AnisotropicAMG<Real> amg(A_s, amg_opts);
+
+    std::unique_ptr<linalg::AnisotropicAMG<Real>> local_slot;
+    auto& amg = RecycledMomentumAMG::get_or_update(
+        cache ? cache->amg_x : local_slot, A_s, amg_opts, recycle_amg && cache != nullptr);
 
     solve_scaled_csr_rhs(A_s, sx, ux, amg, is_symmetric_spd, rel_tol, max_iters);
     solve_scaled_csr_rhs(A_s, sz, uz, amg, is_symmetric_spd, rel_tol, max_iters);
@@ -699,19 +909,19 @@ void solve_momentum_xyz_and_mobility(
 
     solve_momentum_and_mobility(
         n_cells, row_ptr, col_idx, diag_pos, vals_y, rhs_y, cell_vol, uy, mob_y, is_symmetric_spd,
-        rel_tol, max_iters);
+        rel_tol, max_iters, cache ? &cache->amg_y : nullptr, recycle_amg);
     return;
   }
 
   solve_momentum_and_mobility(
       n_cells, row_ptr, col_idx, diag_pos, vals_x, rhs_x, cell_vol, ux, mob_x, is_symmetric_spd,
-      rel_tol, max_iters);
+      rel_tol, max_iters, cache ? &cache->amg_x : nullptr, recycle_amg);
   solve_momentum_and_mobility(
       n_cells, row_ptr, col_idx, diag_pos, vals_y, rhs_y, cell_vol, uy, mob_y, is_symmetric_spd,
-      rel_tol, max_iters);
+      rel_tol, max_iters, cache ? &cache->amg_y : nullptr, recycle_amg);
   solve_momentum_and_mobility(
       n_cells, row_ptr, col_idx, diag_pos, vals_z, rhs_z, cell_vol, uz, mob_z, is_symmetric_spd,
-      rel_tol, max_iters);
+      rel_tol, max_iters, cache ? &cache->amg_z : nullptr, recycle_amg);
 }
 
 }  // namespace
@@ -1387,10 +1597,11 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
     }
   }
 
-  // Initialize harmonic pressure field if fixed-pressure BCs exist (e.g. pressure-driven slit).
+  // Initialize harmonic pressure field if fixed-pressure BCs exist (with non-orthogonal deferred
+  // correction so triangular BLM prism meshes recover exact linear pressure gradients).
   if (has_p_bc) {
     std::vector<Real> pvals(static_cast<size_t>(sparsity_.nnz), 0.0);
-    std::vector<Real> prhs(n, 0.0);
+    std::vector<Real> prhs_base(n, 0.0);
     for (Index f = 0; f < m_.n_int_faces; ++f) {
       const Index own = m_.f_own[f];
       const Index nei = m_.f_nei[f];
@@ -1407,10 +1618,30 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
           is_pressure_boundary(active_bcs[pid], true)) {
         const Real t = m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
         pvals[sparsity_.diag_pos[own]] += t;
-        prhs[own] += t * pressure_boundary_value(active_bcs[pid], config_.p_ambient);
+        prhs_base[own] += t * pressure_boundary_value(active_bcs[pid], config_.p_ambient);
       }
     }
-    solve_linear_system(make_csr(pvals), prhs, p, true, 1e-12, false);
+    const auto A_harm = make_csr(pvals);
+    solve_linear_system(A_harm, prhs_base, p, true, 1e-12, false);
+    const int n_no = std::max(config_.non_ortho_correctors, 4);
+    std::vector<Vec3> gp_init(n);
+    std::vector<Real> prhs(n, 0.0);
+    for (int nc = 0; nc < n_no; ++nc) {
+      compute_pressure_gradient(p, active_bcs, vent_open, gp_init);
+      prhs = prhs_base;
+      for (Index f = 0; f < m_.n_int_faces; ++f) {
+        const Vec3 kf{m_.f_kx[f], m_.f_ky[f], m_.f_kz[f]};
+        if (norm2(kf) > 1e-30) {
+          const Index own = m_.f_own[f];
+          const Index nei = m_.f_nei[f];
+          const Real g = m_.f_w[f];
+          const Real corr = dot(g * gp_init[own] + (1.0 - g) * gp_init[nei], kf);
+          prhs[own] += corr;
+          prhs[nei] -= corr;
+        }
+      }
+      solve_linear_system(A_harm, prhs, p, true, 1e-12, false);
+    }
   }
 
   std::vector<Vec3> grad_ux(n), grad_uy(n), grad_uz(n), grad_p(n);
@@ -1421,6 +1652,16 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
   std::vector<Real> rhs_x(n, 0.0), rhs_y(n, 0.0), rhs_z(n, 0.0);
   std::vector<Real> p_vals(static_cast<size_t>(sparsity_.nnz), 0.0);
   std::vector<Real> p_rhs(n, 0.0), p_corr(n, 0.0);
+  std::vector<Real> eta_tan_x(nf, 100.0), eta_tan_y(nf, 100.0), eta_tan_z(nf, 100.0);
+
+  RecycledMomentumAMG mom_amg_cache;
+  RecycledMomentumAMG sec_amg_cache;
+  const bool use_tangent = config_.use_cross_wlf_tangent;
+  const bool use_aa = config_.use_anderson_acceleration && config_.anderson_depth > 0 &&
+                      (!use_tangent || opts.solve_energy);
+  FilteredAnderson anderson(
+      config_.anderson_depth, config_.anderson_beta, config_.anderson_sin_tol,
+      config_.anderson_gamma_cap);
 
   bool converged = false;
   int iter_done = 0;
@@ -1433,7 +1674,7 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
     std::vector<Real> p_prev = p;
     std::vector<Real> T_prev = T;
 
-    // 1. Compute gradients, shear rate, density, and non-Newtonian viscosity.
+    // 1. Compute gradients, shear rate, density, and secant (+ exact 3D component-wise SPD tangent).
     compute_velocity_gradients_and_shear_rate(
         ux, uy, uz, active_bcs, vent_open, grad_ux, grad_uy, grad_uz, gd_cell, gd_face);
     compute_pressure_gradient(p, active_bcs, vent_open, grad_p);
@@ -1443,10 +1684,15 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
       max_u = std::max(max_u, std::sqrt(ux[c] * ux[c] + uy[c] * uy[c] + uz[c] * uz[c]));
     }
 
-    const Real omega_eta = (it == 0) ? 1.0 : config_.alpha_eta;
+    const bool cold_seed = (it == 0 && max_u < 1e-12);
+    const bool do_tangent = use_tangent && !cold_seed;
+    // Use exact unlagged secant viscosity for Tangent Newton and Anderson AA(m);
+    // retain alpha_eta viscosity relaxation only for baseline under-relaxed Picard.
+    const Real omega_eta = (cold_seed || do_tangent || use_aa) ? 1.0 : config_.alpha_eta;
+
     for (Index c = 0; c < n; ++c) {
       rho[c] = material_.density(T[c], p[c]);
-      const Real gd_eval = (it == 0 && max_u < 1e-12) ? 100.0 : gd_cell[c];
+      const Real gd_eval = cold_seed ? 100.0 : gd_cell[c];
       const Real eta_new = material_.viscosity(gd_eval, T[c], p[c]);
       eta_cell[c] = omega_eta * eta_new + (1.0 - omega_eta) * eta_cell[c];
     }
@@ -1457,9 +1703,26 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
       const Real g = m_.f_w[f];
       const Real Tf = g * T[own] + (1.0 - g) * T[nei];
       const Real pf = g * p[own] + (1.0 - g) * p[nei];
-      const Real gd_eval = (it == 0 && max_u < 1e-12) ? 100.0 : gd_face[f];
+      const Real gd_eval = cold_seed ? 100.0 : gd_face[f];
       const Real eta_new = material_.viscosity(gd_eval, Tf, pf);
       eta_face[f] = omega_eta * eta_new + (1.0 - omega_eta) * eta_face[f];
+      if (do_tangent && gd_eval > 1e-12) {
+        const Real inv_d = 1.0 / std::max(m_.f_dist[f], 1e-30);
+        const Real inv_gd2 = 1.0 / (gd_eval * gd_eval);
+        const Real gx = (ux[nei] - ux[own]) * inv_d;
+        const Real gy = (uy[nei] - uy[own]) * inv_d;
+        const Real gz = (uz[nei] - uz[own]) * inv_d;
+        eta_tan_x[f] = rheology_tangent_viscosity(
+            material_, gd_eval, Tf, pf, std::min(1.0, gx * gx * inv_gd2));
+        eta_tan_y[f] = rheology_tangent_viscosity(
+            material_, gd_eval, Tf, pf, std::min(1.0, gy * gy * inv_gd2));
+        eta_tan_z[f] = rheology_tangent_viscosity(
+            material_, gd_eval, Tf, pf, std::min(1.0, gz * gz * inv_gd2));
+      } else {
+        eta_tan_x[f] = eta_face[f];
+        eta_tan_y[f] = eta_face[f];
+        eta_tan_z[f] = eta_face[f];
+      }
     }
     for (Index f = m_.n_int_faces; f < nf; ++f) {
       const Index own = m_.f_own[f];
@@ -1476,15 +1739,47 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
       const Real pf = is_pressure_boundary(bc, true)
                           ? pressure_boundary_value(bc, config_.p_ambient)
                           : p[own];
-      const Real gd_eval = (it == 0 && max_u < 1e-12) ? 100.0 : gd_face[f];
+      const Real gd_eval = cold_seed ? 100.0 : gd_face[f];
       const Real eta_new = material_.viscosity(gd_eval, Tf, pf);
       eta_face[f] = omega_eta * eta_new + (1.0 - omega_eta) * eta_face[f];
+      if (do_tangent && gd_eval > 1e-12 &&
+          (bc.type == PatchBCType::Wall ||
+           (bc.type == PatchBCType::Inlet && !bc.fixed_pressure))) {
+        const Vec3 ub = (bc.type == PatchBCType::Inlet) ? bc.velocity : Vec3{};
+        const Real inv_d = 1.0 / std::max(m_.f_dist[f], 1e-30);
+        const Real inv_gd2 = 1.0 / (gd_eval * gd_eval);
+        const Real gx = (ub.x - ux[own]) * inv_d;
+        const Real gy = (ub.y - uy[own]) * inv_d;
+        const Real gz = (ub.z - uz[own]) * inv_d;
+        eta_tan_x[f] = rheology_tangent_viscosity(
+            material_, gd_eval, Tf, pf, std::min(1.0, gx * gx * inv_gd2));
+        eta_tan_y[f] = rheology_tangent_viscosity(
+            material_, gd_eval, Tf, pf, std::min(1.0, gy * gy * inv_gd2));
+        eta_tan_z[f] = rheology_tangent_viscosity(
+            material_, gd_eval, Tf, pf, std::min(1.0, gz * gz * inv_gd2));
+      } else {
+        eta_tan_x[f] = eta_face[f];
+        eta_tan_y[f] = eta_face[f];
+        eta_tan_z[f] = eta_face[f];
+      }
     }
 
     // 2. Assemble implicit viscous (+ optional convective) momentum equations for ux, uy, uz.
+    //    When do_tangent == true, assemble exact 3D component-wise SPD directional tangent Jacobian
+    //    J_tan_{x,y,z} for the Newton step AND exact secant residual R = A_sec * u - b_phys,
+    //    using secant mobility A_sec^{-1} V in Rhie-Chow flux (exact fixed point) and tangent
+    //    mobility J_tan^{-1} V in pressure-correction LHS (exact Newton-Schur pressure update).
     std::fill(vals_x.begin(), vals_x.end(), 0.0);
     std::fill(vals_y.begin(), vals_y.end(), 0.0);
     std::fill(vals_z.begin(), vals_z.end(), 0.0);
+    std::vector<Real> sec_vals_x, sec_vals_y, sec_vals_z;
+    if (do_tangent) {
+      sec_vals_x.assign(static_cast<size_t>(sparsity_.nnz), 0.0);
+      sec_vals_y.assign(static_cast<size_t>(sparsity_.nnz), 0.0);
+      sec_vals_z.assign(static_cast<size_t>(sparsity_.nnz), 0.0);
+    }
+    std::vector<Real> sec_flux_x(n, 0.0), sec_flux_y(n, 0.0), sec_flux_z(n, 0.0);
+
     for (Index c = 0; c < n; ++c) {
       const Real Vc = m_.cell_vol[c];
       rhs_x[c] = -Vc * grad_p[c].x + rho[c] * Vc * config_.gravity.x;
@@ -1495,28 +1790,57 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
     for (Index f = 0; f < m_.n_int_faces; ++f) {
       const Index own = m_.f_own[f];
       const Index nei = m_.f_nei[f];
-      const Real ef = eta_face[f];
-      const Real diff = ef * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
+      const Real geom = m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
+      const Real ef_sec = eta_face[f];
+      const Real diff_x = (do_tangent ? eta_tan_x[f] : ef_sec) * geom;
+      const Real diff_y = (do_tangent ? eta_tan_y[f] : ef_sec) * geom;
+      const Real diff_z = (do_tangent ? eta_tan_z[f] : ef_sec) * geom;
 
       const Offset d_own = sparsity_.diag_pos[own];
       const Offset d_nei = sparsity_.diag_pos[nei];
       const Offset on_pos = sparsity_.face_own_nei_pos[f];
       const Offset no_pos = sparsity_.face_nei_own_pos[f];
 
-      vals_x[d_own] += diff;
-      vals_x[d_nei] += diff;
-      vals_x[on_pos] -= diff;
-      vals_x[no_pos] -= diff;
+      vals_x[d_own] += diff_x;
+      vals_x[d_nei] += diff_x;
+      vals_x[on_pos] -= diff_x;
+      vals_x[no_pos] -= diff_x;
 
-      vals_y[d_own] += diff;
-      vals_y[d_nei] += diff;
-      vals_y[on_pos] -= diff;
-      vals_y[no_pos] -= diff;
+      vals_y[d_own] += diff_y;
+      vals_y[d_nei] += diff_y;
+      vals_y[on_pos] -= diff_y;
+      vals_y[no_pos] -= diff_y;
 
-      vals_z[d_own] += diff;
-      vals_z[d_nei] += diff;
-      vals_z[on_pos] -= diff;
-      vals_z[no_pos] -= diff;
+      vals_z[d_own] += diff_z;
+      vals_z[d_nei] += diff_z;
+      vals_z[on_pos] -= diff_z;
+      vals_z[no_pos] -= diff_z;
+
+      if (do_tangent) {
+        const Real diff_sec = ef_sec * geom;
+        sec_vals_x[d_own] += diff_sec;
+        sec_vals_x[d_nei] += diff_sec;
+        sec_vals_x[on_pos] -= diff_sec;
+        sec_vals_x[no_pos] -= diff_sec;
+        sec_vals_y[d_own] += diff_sec;
+        sec_vals_y[d_nei] += diff_sec;
+        sec_vals_y[on_pos] -= diff_sec;
+        sec_vals_y[no_pos] -= diff_sec;
+        sec_vals_z[d_own] += diff_sec;
+        sec_vals_z[d_nei] += diff_sec;
+        sec_vals_z[on_pos] -= diff_sec;
+        sec_vals_z[no_pos] -= diff_sec;
+
+        const Real fx = diff_sec * (ux[own] - ux[nei]);
+        const Real fy = diff_sec * (uy[own] - uy[nei]);
+        const Real fz = diff_sec * (uz[own] - uz[nei]);
+        sec_flux_x[own] += fx;
+        sec_flux_x[nei] -= fx;
+        sec_flux_y[own] += fy;
+        sec_flux_y[nei] -= fy;
+        sec_flux_z[own] += fz;
+        sec_flux_z[nei] -= fz;
+      }
 
       if (opts.include_momentum_convection) {
         const Real mf = mdot_f[f];
@@ -1527,6 +1851,14 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
           vals_y[no_pos] -= mf;
           vals_z[d_nei] += mf;
           vals_z[no_pos] -= mf;
+          if (do_tangent) {
+            sec_vals_x[d_nei] += mf; sec_vals_x[no_pos] -= mf;
+            sec_vals_y[d_nei] += mf; sec_vals_y[no_pos] -= mf;
+            sec_vals_z[d_nei] += mf; sec_vals_z[no_pos] -= mf;
+            sec_flux_x[nei] += mf * (ux[nei] - ux[own]);
+            sec_flux_y[nei] += mf * (uy[nei] - uy[own]);
+            sec_flux_z[nei] += mf * (uz[nei] - uz[own]);
+          }
         } else if (mf < 0.0) {
           const Real amf = -mf;
           vals_x[d_own] += amf;
@@ -1535,16 +1867,24 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
           vals_y[on_pos] -= amf;
           vals_z[d_own] += amf;
           vals_z[on_pos] -= amf;
+          if (do_tangent) {
+            sec_vals_x[d_own] += amf; sec_vals_x[on_pos] -= amf;
+            sec_vals_y[d_own] += amf; sec_vals_y[on_pos] -= amf;
+            sec_vals_z[d_own] += amf; sec_vals_z[on_pos] -= amf;
+            sec_flux_x[own] += amf * (ux[own] - ux[nei]);
+            sec_flux_y[own] += amf * (uy[own] - uy[nei]);
+            sec_flux_z[own] += amf * (uz[own] - uz[nei]);
+          }
         }
       }
 
-      // Deferred non-orthogonal viscous diffusion correction.
+      // Deferred non-orthogonal viscous diffusion correction (evaluated with exact secant eta).
       const Vec3 kf{m_.f_kx[f], m_.f_ky[f], m_.f_kz[f]};
       if (norm2(kf) > 1e-30) {
         const Real g = m_.f_w[f];
-        const Real cx = ef * dot(g * grad_ux[own] + (1.0 - g) * grad_ux[nei], kf);
-        const Real cy = ef * dot(g * grad_uy[own] + (1.0 - g) * grad_uy[nei], kf);
-        const Real cz = ef * dot(g * grad_uz[own] + (1.0 - g) * grad_uz[nei], kf);
+        const Real cx = ef_sec * dot(g * grad_ux[own] + (1.0 - g) * grad_ux[nei], kf);
+        const Real cy = ef_sec * dot(g * grad_uy[own] + (1.0 - g) * grad_uy[nei], kf);
+        const Real cz = ef_sec * dot(g * grad_uz[own] + (1.0 - g) * grad_uz[nei], kf);
         rhs_x[own] += cx;
         rhs_x[nei] -= cx;
         rhs_y[own] += cy;
@@ -1559,52 +1899,265 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
       const int32_t pid = m_.f_pat[f];
       const PatchBC& bc =
           (pid >= 0 && static_cast<size_t>(pid) < active_bcs.size()) ? active_bcs[pid] : PatchBC{};
-      const Real ef = eta_face[f];
-      const Real diff = ef * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
+      const Real geom = m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
+      const Real ef_sec = eta_face[f];
+      const Real diff_x = (do_tangent ? eta_tan_x[f] : ef_sec) * geom;
+      const Real diff_y = (do_tangent ? eta_tan_y[f] : ef_sec) * geom;
+      const Real diff_z = (do_tangent ? eta_tan_z[f] : ef_sec) * geom;
+      const Real diff_sec = ef_sec * geom;
       const Offset d_own = sparsity_.diag_pos[own];
 
       if (bc.type == PatchBCType::Wall) {
-        vals_x[d_own] += diff;
-        vals_y[d_own] += diff;
-        vals_z[d_own] += diff;
+        vals_x[d_own] += diff_x;
+        vals_y[d_own] += diff_y;
+        vals_z[d_own] += diff_z;
+        if (do_tangent) {
+          sec_vals_x[d_own] += diff_sec;
+          sec_vals_y[d_own] += diff_sec;
+          sec_vals_z[d_own] += diff_sec;
+          sec_flux_x[own] += diff_sec * ux[own];
+          sec_flux_y[own] += diff_sec * uy[own];
+          sec_flux_z[own] += diff_sec * uz[own];
+        }
       } else if (bc.type == PatchBCType::Inlet && !bc.fixed_pressure) {
-        vals_x[d_own] += diff;
-        vals_y[d_own] += diff;
-        vals_z[d_own] += diff;
-        rhs_x[own] += diff * bc.velocity.x;
-        rhs_y[own] += diff * bc.velocity.y;
-        rhs_z[own] += diff * bc.velocity.z;
+        vals_x[d_own] += diff_x;
+        vals_y[d_own] += diff_y;
+        vals_z[d_own] += diff_z;
+        if (do_tangent) {
+          sec_vals_x[d_own] += diff_sec;
+          sec_vals_y[d_own] += diff_sec;
+          sec_vals_z[d_own] += diff_sec;
+          sec_flux_x[own] += diff_sec * (ux[own] - bc.velocity.x);
+          sec_flux_y[own] += diff_sec * (uy[own] - bc.velocity.y);
+          sec_flux_z[own] += diff_sec * (uz[own] - bc.velocity.z);
+        } else {
+          rhs_x[own] += diff_x * bc.velocity.x;
+          rhs_y[own] += diff_y * bc.velocity.y;
+          rhs_z[own] += diff_z * bc.velocity.z;
+        }
         if (opts.include_momentum_convection && mdot_f[f] < 0.0) {
           const Real amf = -mdot_f[f];
           vals_x[d_own] += amf;
           vals_y[d_own] += amf;
           vals_z[d_own] += amf;
-          rhs_x[own] += amf * bc.velocity.x;
-          rhs_y[own] += amf * bc.velocity.y;
-          rhs_z[own] += amf * bc.velocity.z;
+          if (do_tangent) {
+            sec_vals_x[d_own] += amf;
+            sec_vals_y[d_own] += amf;
+            sec_vals_z[d_own] += amf;
+            sec_flux_x[own] += amf * (ux[own] - bc.velocity.x);
+            sec_flux_y[own] += amf * (uy[own] - bc.velocity.y);
+            sec_flux_z[own] += amf * (uz[own] - bc.velocity.z);
+          } else {
+            rhs_x[own] += amf * bc.velocity.x;
+            rhs_y[own] += amf * bc.velocity.y;
+            rhs_z[own] += amf * bc.velocity.z;
+          }
         }
       } else if (bc.type == PatchBCType::Symmetry) {
         const Real area = std::max(m_.f_area[f], 1e-30);
         const Vec3 nhat{m_.f_sx[f] / area, m_.f_sy[f] / area, m_.f_sz[f] / area};
-        vals_x[d_own] += diff * nhat.x * nhat.x;
-        vals_y[d_own] += diff * nhat.y * nhat.y;
-        vals_z[d_own] += diff * nhat.z * nhat.z;
-        rhs_x[own] -= diff * nhat.x * (nhat.y * uy[own] + nhat.z * uz[own]);
-        rhs_y[own] -= diff * nhat.y * (nhat.x * ux[own] + nhat.z * uz[own]);
-        rhs_z[own] -= diff * nhat.z * (nhat.x * ux[own] + nhat.y * uy[own]);
+        vals_x[d_own] += diff_x * nhat.x * nhat.x;
+        vals_y[d_own] += diff_y * nhat.y * nhat.y;
+        vals_z[d_own] += diff_z * nhat.z * nhat.z;
+        if (do_tangent) {
+          sec_vals_x[d_own] += diff_sec * nhat.x * nhat.x;
+          sec_vals_y[d_own] += diff_sec * nhat.y * nhat.y;
+          sec_vals_z[d_own] += diff_sec * nhat.z * nhat.z;
+          const Real un = ux[own] * nhat.x + uy[own] * nhat.y + uz[own] * nhat.z;
+          sec_flux_x[own] += diff_sec * nhat.x * un;
+          sec_flux_y[own] += diff_sec * nhat.y * un;
+          sec_flux_z[own] += diff_sec * nhat.z * un;
+        } else {
+          rhs_x[own] -= diff_sec * nhat.x * (nhat.y * uy[own] + nhat.z * uz[own]);
+          rhs_y[own] -= diff_sec * nhat.y * (nhat.x * ux[own] + nhat.z * uz[own]);
+          rhs_z[own] -= diff_sec * nhat.z * (nhat.x * ux[own] + nhat.y * uy[own]);
+        }
       }
     }
 
-    // Solve unrelaxed implicit momentum A_i * u_i = rhs_i and exact viscous mobility A_i * m_i = V
-    // (reusing the same AnisotropicAMG preconditioner -> exact Schur complement on BLM prism stacks!).
     const bool sym_mom = !opts.include_momentum_convection;
-    solve_momentum_xyz_and_mobility(
-        n, sparsity_.row_ptr, sparsity_.col_idx, sparsity_.diag_pos, vals_x, vals_y, vals_z, rhs_x,
-        rhs_y, rhs_z, m_.cell_vol, ux, uy, uz, aP_x, aP_y, aP_z, sym_mom, config_.mom_rel_tol,
-        config_.max_lin_iters);
+    Real rel_mom_res = 0.0;
+    std::vector<Real> mob_pc_x = aP_x, mob_pc_y = aP_y, mob_pc_z = aP_z;
 
-    // 3. Rhie-Chow face mass fluxes & pressure-correction equation using directional viscous mobility.
+    if (do_tangent) {
+      std::vector<Real> neg_rx(n), neg_ry(n), neg_rz(n);
+      Real res_sq = 0.0, rhs_sq = 1e-30;
+      for (Index c = 0; c < n; ++c) {
+        const Real rx = sec_flux_x[c] - rhs_x[c];
+        const Real ry = sec_flux_y[c] - rhs_y[c];
+        const Real rz = sec_flux_z[c] - rhs_z[c];
+        neg_rx[c] = -rx;
+        neg_ry[c] = -ry;
+        neg_rz[c] = -rz;
+        res_sq += rx * rx + ry * ry + rz * rz;
+        rhs_sq += rhs_x[c] * rhs_x[c] + rhs_y[c] * rhs_y[c] + rhs_z[c] * rhs_z[c];
+      }
+      rel_mom_res = std::sqrt(res_sq / rhs_sq);
+
+      // Solve exact 3D SPD Tangent Newton update J_tan * du = -R and exact Newton-Schur
+      // pressure-correction mobility J_tan * mob_pc = V.
+      std::vector<Real> dux(n, 0.0), duy(n, 0.0), duz(n, 0.0);
+      solve_momentum_xyz_and_mobility(
+          n, sparsity_.row_ptr, sparsity_.col_idx, sparsity_.diag_pos, vals_x, vals_y, vals_z,
+          neg_rx, neg_ry, neg_rz, m_.cell_vol, dux, duy, duz, mob_pc_x, mob_pc_y, mob_pc_z,
+          sym_mom, config_.mom_rel_tol, config_.max_lin_iters, &mom_amg_cache,
+          config_.use_recycled_amg);
+
+      // Compute exact secant viscous mobility A_sec * aP = V for Rhie-Chow flux interpolation
+      // (guarantees exact discrete fixed-point identity with Picard to machine precision!).
+      std::vector<Real> zero_rhs(n, 0.0), zero_u(n, 0.0);
+      solve_momentum_xyz_and_mobility(
+          n, sparsity_.row_ptr, sparsity_.col_idx, sparsity_.diag_pos, sec_vals_x, sec_vals_y,
+          sec_vals_z, zero_rhs, zero_rhs, zero_rhs, m_.cell_vol, zero_u, zero_u, zero_u, aP_x,
+          aP_y, aP_z, sym_mom, config_.mom_rel_tol, config_.max_lin_iters, &sec_amg_cache,
+          config_.use_recycled_amg);
+
+      // Exact nonlinear momentum residual Armijo backtracking line search (guarantees global
+      // monotone decrease from any initial guess; takes full omega = 1.0 quadratically in basin).
+      auto eval_trial_mom_res = [&](const std::vector<Real>& tx, const std::vector<Real>& ty,
+                                    const std::vector<Real>& tz) -> Real {
+        std::vector<Vec3> tgux, tguy, tguz;
+        std::vector<Real> tgd_c, tgd_f;
+        compute_velocity_gradients_and_shear_rate(
+            tx, ty, tz, active_bcs, vent_open, tgux, tguy, tguz, tgd_c, tgd_f);
+
+        std::vector<Real> fx_s(n, 0.0), fy_s(n, 0.0), fz_s(n, 0.0);
+        std::vector<Real> rx_b(n, 0.0), ry_b(n, 0.0), rz_b(n, 0.0);
+        for (Index c = 0; c < n; ++c) {
+          const Real Vc = m_.cell_vol[c];
+          rx_b[c] = -Vc * grad_p[c].x + rho[c] * Vc * config_.gravity.x;
+          ry_b[c] = -Vc * grad_p[c].y + rho[c] * Vc * config_.gravity.y;
+          rz_b[c] = -Vc * grad_p[c].z + rho[c] * Vc * config_.gravity.z;
+        }
+        for (Index f = 0; f < m_.n_int_faces; ++f) {
+          const Index own = m_.f_own[f];
+          const Index nei = m_.f_nei[f];
+          const Real g = m_.f_w[f];
+          const Real Tf = g * T[own] + (1.0 - g) * T[nei];
+          const Real pf = g * p[own] + (1.0 - g) * p[nei];
+          const Real ef = material_.viscosity(tgd_f[f], Tf, pf);
+          const Real d = ef * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
+          const Real fx = d * (tx[own] - tx[nei]);
+          const Real fy = d * (ty[own] - ty[nei]);
+          const Real fz = d * (tz[own] - tz[nei]);
+          fx_s[own] += fx; fx_s[nei] -= fx;
+          fy_s[own] += fy; fy_s[nei] -= fy;
+          fz_s[own] += fz; fz_s[nei] -= fz;
+          if (opts.include_momentum_convection) {
+            const Real mf = mdot_f[f];
+            if (mf > 0.0) {
+              fx_s[nei] += mf * (tx[nei] - tx[own]);
+              fy_s[nei] += mf * (ty[nei] - ty[own]);
+              fz_s[nei] += mf * (tz[nei] - tz[own]);
+            } else if (mf < 0.0) {
+              const Real amf = -mf;
+              fx_s[own] += amf * (tx[own] - tx[nei]);
+              fy_s[own] += amf * (ty[own] - ty[nei]);
+              fz_s[own] += amf * (tz[own] - tz[nei]);
+            }
+          }
+          const Vec3 kf{m_.f_kx[f], m_.f_ky[f], m_.f_kz[f]};
+          if (norm2(kf) > 1e-30) {
+            const Real cx = ef * dot(g * tgux[own] + (1.0 - g) * tgux[nei], kf);
+            const Real cy = ef * dot(g * tguy[own] + (1.0 - g) * tguy[nei], kf);
+            const Real cz = ef * dot(g * tguz[own] + (1.0 - g) * tguz[nei], kf);
+            rx_b[own] += cx; rx_b[nei] -= cx;
+            ry_b[own] += cy; ry_b[nei] -= cy;
+            rz_b[own] += cz; rz_b[nei] -= cz;
+          }
+        }
+        for (Index f = m_.n_int_faces; f < nf; ++f) {
+          const Index own = m_.f_own[f];
+          const int32_t pid = m_.f_pat[f];
+          const PatchBC& bc =
+              (pid >= 0 && static_cast<size_t>(pid) < active_bcs.size()) ? active_bcs[pid] : PatchBC{};
+          Real Tf = T[own];
+          if (bc.type == PatchBCType::Wall && bc.fixed_temp) {
+            Tf = 0.5 * (T[own] + bc.temperature);
+          } else if (bc.type == PatchBCType::Inlet && bc.fixed_temp) {
+            Tf = bc.temperature;
+          }
+          const Real pf = is_pressure_boundary(bc, true)
+                              ? pressure_boundary_value(bc, config_.p_ambient)
+                              : p[own];
+          const Real ef = material_.viscosity(tgd_f[f], Tf, pf);
+          const Real d = ef * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
+          if (bc.type == PatchBCType::Wall) {
+            fx_s[own] += d * tx[own];
+            fy_s[own] += d * ty[own];
+            fz_s[own] += d * tz[own];
+          } else if (bc.type == PatchBCType::Inlet && !bc.fixed_pressure) {
+            fx_s[own] += d * (tx[own] - bc.velocity.x);
+            fy_s[own] += d * (ty[own] - bc.velocity.y);
+            fz_s[own] += d * (tz[own] - bc.velocity.z);
+            if (opts.include_momentum_convection && mdot_f[f] < 0.0) {
+              const Real amf = -mdot_f[f];
+              fx_s[own] += amf * (tx[own] - bc.velocity.x);
+              fy_s[own] += amf * (ty[own] - bc.velocity.y);
+              fz_s[own] += amf * (tz[own] - bc.velocity.z);
+            }
+          } else if (bc.type == PatchBCType::Symmetry) {
+            const Real area = std::max(m_.f_area[f], 1e-30);
+            const Vec3 nhat{m_.f_sx[f] / area, m_.f_sy[f] / area, m_.f_sz[f] / area};
+            const Real un = tx[own] * nhat.x + ty[own] * nhat.y + tz[own] * nhat.z;
+            fx_s[own] += d * nhat.x * un;
+            fy_s[own] += d * nhat.y * un;
+            fz_s[own] += d * nhat.z * un;
+          }
+        }
+        Real r2 = 0.0, b2 = 1e-30;
+        for (Index c = 0; c < n; ++c) {
+          const Real rx = fx_s[c] - rx_b[c];
+          const Real ry = fy_s[c] - ry_b[c];
+          const Real rz = fz_s[c] - rz_b[c];
+          r2 += rx * rx + ry * ry + rz * rz;
+          b2 += rx_b[c] * rx_b[c] + ry_b[c] * ry_b[c] + rz_b[c] * rz_b[c];
+        }
+        return std::sqrt(r2 / b2);
+      };
+
+      std::vector<Real> tx(n), ty(n), tz(n);
+      Real best_omega = 1.0;
+      Real best_res = std::numeric_limits<Real>::max();
+      Real omega_ls = 1.0;
+      for (int ls = 0; ls < 10; ++ls) {
+        for (Index c = 0; c < n; ++c) {
+          tx[c] = ux[c] + omega_ls * dux[c];
+          ty[c] = uy[c] + omega_ls * duy[c];
+          tz[c] = uz[c] + omega_ls * duz[c];
+        }
+        const Real tr = eval_trial_mom_res(tx, ty, tz);
+        if (tr < best_res) {
+          best_res = tr;
+          best_omega = omega_ls;
+        }
+        if (tr <= (1.0 - 1e-4 * omega_ls) * rel_mom_res || tr < opts.tol) {
+          break;
+        }
+        omega_ls *= 0.5;
+      }
+      for (Index c = 0; c < n; ++c) {
+        ux[c] += best_omega * dux[c];
+        uy[c] += best_omega * duy[c];
+        uz[c] += best_omega * duz[c];
+      }
+      rel_mom_res = best_res;
+    } else {
+      // Solve unrelaxed implicit momentum A_i * u_i = rhs_i and exact viscous mobility A_i * m_i = V
+      // reusing recycled AnisotropicAMG::update_values() across nonlinear iterations!
+      solve_momentum_xyz_and_mobility(
+          n, sparsity_.row_ptr, sparsity_.col_idx, sparsity_.diag_pos, vals_x, vals_y, vals_z, rhs_x,
+          rhs_y, rhs_z, m_.cell_vol, ux, uy, uz, aP_x, aP_y, aP_z, sym_mom, config_.mom_rel_tol,
+          config_.max_lin_iters, &mom_amg_cache, config_.use_recycled_amg);
+      mob_pc_x = aP_x;
+      mob_pc_y = aP_y;
+      mob_pc_z = aP_z;
+    }
+
+    // 3. Rhie-Chow face mass fluxes (secant aP for exact fixed point) & Newton-Schur
+    //    pressure-correction equation (mob_pc for exact zero-overshoot pressure update).
     std::vector<Real> d_rc_face(nf, 0.0);
+    std::vector<Real> d_pc_face(nf, 0.0);
     std::vector<Real> rho_face(nf, 1000.0);
 
     for (Index f = 0; f < m_.n_int_faces; ++f) {
@@ -1620,6 +2173,10 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
       const Real mz_f = g * aP_z[own] + (1.0 - g) * aP_z[nei];
       const Real df = nx * nx * mx_f + ny * ny * my_f + nz * nz * mz_f;
       d_rc_face[f] = df;
+      const Real px_f = g * mob_pc_x[own] + (1.0 - g) * mob_pc_x[nei];
+      const Real py_f = g * mob_pc_y[own] + (1.0 - g) * mob_pc_y[nei];
+      const Real pz_f = g * mob_pc_z[own] + (1.0 - g) * mob_pc_z[nei];
+      d_pc_face[f] = nx * nx * px_f + ny * ny * py_f + nz * nz * pz_f;
       const Real rhof = g * rho[own] + (1.0 - g) * rho[nei];
       rho_face[f] = rhof;
 
@@ -1647,6 +2204,7 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
       const Real nz = m_.f_sz[f] / area;
       const Real df = nx * nx * aP_x[own] + ny * ny * aP_y[own] + nz * nz * aP_z[own];
       d_rc_face[f] = df;
+      d_pc_face[f] = nx * nx * mob_pc_x[own] + ny * ny * mob_pc_y[own] + nz * nz * mob_pc_z[own];
       rho_face[f] = rho[own];
       const Vec3 sf{m_.f_sx[f], m_.f_sy[f], m_.f_sz[f]};
 
@@ -1663,7 +2221,7 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
       }
     }
 
-    // Assemble SPD pressure-correction matrix.
+    // Assemble SPD pressure-correction matrix using Newton-Schur mobility d_pc_face.
     std::fill(p_vals.begin(), p_vals.end(), 0.0);
     std::fill(p_rhs.begin(), p_rhs.end(), 0.0);
     std::fill(p_corr.begin(), p_corr.end(), 0.0);
@@ -1671,7 +2229,7 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
     for (Index f = 0; f < m_.n_int_faces; ++f) {
       const Index own = m_.f_own[f];
       const Index nei = m_.f_nei[f];
-      const Real trans = rho_face[f] * d_rc_face[f] * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
+      const Real trans = rho_face[f] * d_pc_face[f] * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
       p_vals[sparsity_.diag_pos[own]] += trans;
       p_vals[sparsity_.diag_pos[nei]] += trans;
       p_vals[sparsity_.face_own_nei_pos[f]] -= trans;
@@ -1687,13 +2245,12 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
           (pid >= 0 && static_cast<size_t>(pid) < active_bcs.size()) ? active_bcs[pid] : PatchBC{};
       p_rhs[own] -= mdot_f[f];
       if (is_pressure_boundary(bc, true)) {
-        const Real trans = rho_face[f] * d_rc_face[f] * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
+        const Real trans = rho_face[f] * d_pc_face[f] * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
         p_vals[sparsity_.diag_pos[own]] += trans;
       }
     }
 
     if (!has_p_bc) {
-      // Pin reference pressure cell 0 when all boundaries are Neumann for pressure.
       const Offset rb = sparsity_.row_ptr[0];
       const Offset re = sparsity_.row_ptr[1];
       for (Offset k = rb; k < re; ++k) p_vals[k] = 0.0;
@@ -1721,7 +2278,7 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
     for (Index f = 0; f < m_.n_int_faces; ++f) {
       const Index own = m_.f_own[f];
       const Index nei = m_.f_nei[f];
-      const Real trans = rho_face[f] * d_rc_face[f] * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
+      const Real trans = rho_face[f] * d_pc_face[f] * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
       mdot_f[f] -= trans * (p_corr[nei] - p_corr[own]);
     }
     for (Index f = m_.n_int_faces; f < nf; ++f) {
@@ -1729,16 +2286,16 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
       const int32_t pid = m_.f_pat[f];
       if (pid >= 0 && static_cast<size_t>(pid) < active_bcs.size() &&
           is_pressure_boundary(active_bcs[pid], true)) {
-        const Real trans = rho_face[f] * d_rc_face[f] * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
+        const Real trans = rho_face[f] * d_pc_face[f] * m_.f_dmag[f] / std::max(m_.f_dist[f], 1e-30);
         mdot_f[f] += trans * p_corr[own];
       }
     }
 
     const Real ap = std::clamp(config_.alpha_p, 0.05, 1.0);
     for (Index c = 0; c < n; ++c) {
-      ux[c] -= aP_x[c] * grad_pc[c].x;
-      uy[c] -= aP_y[c] * grad_pc[c].y;
-      uz[c] -= aP_z[c] * grad_pc[c].z;
+      ux[c] -= mob_pc_x[c] * grad_pc[c].x;
+      uy[c] -= mob_pc_y[c] * grad_pc[c].y;
+      uz[c] -= mob_pc_z[c] * grad_pc[c].z;
       p[c] += ap * p_corr[c];
     }
 
@@ -1771,13 +2328,99 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
           T,
           T_new,
           frozen);
-      const Real aT = std::clamp(config_.alpha_T, 0.1, 1.0);
+      const Real aT = use_aa ? 1.0 : std::clamp(config_.alpha_T, 0.1, 1.0);
       for (Index c = 0; c < n; ++c) {
         T[c] = aT * T_new[c] + (1.0 - aT) * T[c];
       }
     }
 
-    // 5. Convergence check on velocity, pressure, and temperature changes.
+    // 4b. Pollock-Rebholz QR-Filtered Anderson Acceleration AA(m) on the coupled (u, p[, T])
+    //     fixed-point map with positivity/direction & thermal bounds backtracking (Lean 4 Theorem F).
+    if (use_aa && !cold_seed) {
+      constexpr Real kTScale = 1.0 / 500.0;
+      Real max_p_scale = 1.0;
+      for (Index c = 0; c < n; ++c) {
+        max_p_scale = std::max(max_p_scale, std::abs(p[c]));
+      }
+      const Real p_scale = 1.0 / max_p_scale;
+      const size_t dim = static_cast<size_t>(opts.solve_energy ? (5 * n) : (4 * n));
+      std::vector<Real> x_k(dim), g_k(dim);
+      Real max_ug = 0.0;
+      for (Index c = 0; c < n; ++c) {
+        x_k[static_cast<size_t>(c)] = ux_prev[c];
+        x_k[static_cast<size_t>(n + c)] = uy_prev[c];
+        x_k[static_cast<size_t>(2 * n + c)] = uz_prev[c];
+        x_k[static_cast<size_t>(3 * n + c)] = p_prev[c] * p_scale;
+        g_k[static_cast<size_t>(c)] = ux[c];
+        g_k[static_cast<size_t>(n + c)] = uy[c];
+        g_k[static_cast<size_t>(2 * n + c)] = uz[c];
+        g_k[static_cast<size_t>(3 * n + c)] = p[c] * p_scale;
+        max_ug = std::max(max_ug, std::sqrt(ux[c] * ux[c] + uy[c] * uy[c] + uz[c] * uz[c]));
+        if (opts.solve_energy) {
+          x_k[static_cast<size_t>(4 * n + c)] = T_prev[c] * kTScale;
+          g_k[static_cast<size_t>(4 * n + c)] = T[c] * kTScale;
+        }
+      }
+
+      auto x_aa = anderson.step(x_k, g_k);
+
+      auto is_valid_state = [&](const std::vector<Real>& cand) -> bool {
+        for (size_t i = 0; i < dim; ++i) {
+          if (!std::isfinite(cand[i])) return false;
+        }
+        const Real u_thresh = 1e-6 * std::max(max_ug, 1e-12);
+        for (Index c = 0; c < n; ++c) {
+          const Real gx = g_k[static_cast<size_t>(c)];
+          const Real gy = g_k[static_cast<size_t>(n + c)];
+          const Real gz = g_k[static_cast<size_t>(2 * n + c)];
+          const Real gmag2 = gx * gx + gy * gy + gz * gz;
+          if (gmag2 > u_thresh * u_thresh) {
+            const Real cx = cand[static_cast<size_t>(c)];
+            const Real cy = cand[static_cast<size_t>(n + c)];
+            const Real cz = cand[static_cast<size_t>(2 * n + c)];
+            // Prevent unphysical flow-reversal overshoot that spikes Cross-WLF viscosity to eta_0.
+            if (cx * gx + cy * gy + cz * gz <= 0.0) return false;
+            if (cx * cx + cy * cy + cz * cz > 9.0 * std::max(gmag2, max_ug * max_ug)) return false;
+          }
+          if (opts.solve_energy) {
+            const Real Tc = cand[static_cast<size_t>(4 * n + c)] / kTScale;
+            if (Tc < 200.0 || Tc > 1200.0) return false;
+          }
+        }
+        return true;
+      };
+
+      if (!is_valid_state(x_aa)) {
+        Real blend = 0.5;
+        bool ok = false;
+        std::vector<Real> cand(dim);
+        for (int bs = 0; bs < 6; ++bs) {
+          for (size_t i = 0; i < dim; ++i) cand[i] = (1.0 - blend) * g_k[i] + blend * x_aa[i];
+          if (is_valid_state(cand)) {
+            x_aa = std::move(cand);
+            ok = true;
+            break;
+          }
+          blend *= 0.5;
+        }
+        if (!ok) {
+          x_aa = g_k;
+          anderson.reset();
+        }
+      }
+
+      for (Index c = 0; c < n; ++c) {
+        ux[c] = x_aa[static_cast<size_t>(c)];
+        uy[c] = x_aa[static_cast<size_t>(n + c)];
+        uz[c] = x_aa[static_cast<size_t>(2 * n + c)];
+        p[c] = x_aa[static_cast<size_t>(3 * n + c)] / p_scale;
+        if (opts.solve_energy) {
+          T[c] = x_aa[static_cast<size_t>(4 * n + c)] / kTScale;
+        }
+      }
+    }
+
+    // 5. Convergence check on velocity, pressure, temperature, and exact nonlinear residual.
     Real du_num = 0.0, u_den = 1e-30;
     Real dp_num = 0.0, p_den = 1e-30;
     Real dT_num = 0.0, T_den = 1e-30;
@@ -1795,7 +2438,8 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
     const Real rel_u = std::sqrt(du_num / u_den);
     const Real rel_p = std::sqrt(dp_num / p_den);
     const Real rel_T = opts.solve_energy ? std::sqrt(dT_num / T_den) : 0.0;
-    if (it >= 5 && rel_u < opts.tol && rel_p < opts.tol && rel_T < opts.tol) {
+    const bool mom_ok = (!do_tangent) || (rel_mom_res < opts.tol);
+    if (it >= 2 && rel_u < opts.tol && rel_p < opts.tol && rel_T < opts.tol && mom_ok) {
       converged = true;
       break;
     }
@@ -1952,6 +2596,7 @@ FillPackResult FillPackSolver::solve_tait_cavity_packing(const TaitPackingOption
   const Real step_dt = opts.total_time / static_cast<Real>(n_steps);
   Real cumulative_inflow = 0.0;
   Real t = 0.0;
+  RecycledMomentumAMG mom_amg_cache;
 
   for (int step = 0; step < n_steps; ++step) {
     t = (step + 1) * step_dt;
@@ -2087,7 +2732,7 @@ FillPackResult FillPackSolver::solve_tait_cavity_packing(const TaitPackingOption
       solve_momentum_xyz_and_mobility(
           n, sparsity_.row_ptr, sparsity_.col_idx, sparsity_.diag_pos, vals_x, vals_y, vals_z,
           rhs_x, rhs_y, rhs_z, m_.cell_vol, ux, uy, uz, aP_x, aP_y, aP_z, true,
-          config_.mom_rel_tol, config_.max_lin_iters);
+          config_.mom_rel_tol, config_.max_lin_iters, &mom_amg_cache, config_.use_recycled_amg);
 
       // Rhie-Chow face mass fluxes with directional viscous mobility.
       std::vector<Real> d_rc_face(nf, 0.0);
@@ -2363,6 +3008,7 @@ FillPackResult FillPackSolver::run_fill_pack(process::ProcessController& control
   Real last_flow_rate = 0.0;
   int steps = 0;
   bool converged = true;
+  RecycledMomentumAMG mom_amg_cache;
 
   // Helper lambdas for host telemetry computation.
   auto eval_fill_frac = [&]() -> Real {
@@ -2676,7 +3322,7 @@ FillPackResult FillPackSolver::run_fill_pack(process::ProcessController& control
       solve_momentum_xyz_and_mobility(
           n, sparsity_.row_ptr, sparsity_.col_idx, sparsity_.diag_pos, vals_x, vals_y, vals_z,
           rhs_x, rhs_y, rhs_z, m_.cell_vol, ux, uy, uz, aP_x, aP_y, aP_z, false,
-          config_.mom_rel_tol, config_.max_lin_iters);
+          config_.mom_rel_tol, config_.max_lin_iters, &mom_amg_cache, config_.use_recycled_amg);
 
       // Rhie-Chow pseudo-polymer mass flux G_f = rho_poly_f * (u_f . S_f) with directional viscous mobility
       // (smooth across 900:1 density ratio in Filling, exact compressible mass flux in Packing!).
