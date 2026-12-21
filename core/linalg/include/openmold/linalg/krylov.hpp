@@ -24,7 +24,82 @@ struct SolveResult {
 };
 
 /**
+ * Notay (2000) Flexible Conjugate Gradient (FCG(m_trunc)) for SPD systems with
+ * variable or nonlinear preconditioners (such as Notay K-cycle AMG).
+ * Orthogonalizes each new search direction against the last m_trunc A-conjugate
+ * directions, recovering exact CG optimality for linear preconditioners and
+ * guaranteeing monotonic A-norm descent for nonlinear preconditioners.
+ */
+template <typename Scalar>
+SolveResult solve_fcg(
+    const CSRMatrix<Scalar>& A,
+    const View1D<Scalar>& b,
+    View1D<Scalar>& x,
+    const Preconditioner<Scalar>& M,
+    const SolverOptions& opts = {},
+    int m_trunc = 5,
+    const Communicator& comm = {}) {
+  const Index n = A.num_rows;
+  const int m = std::max(1, m_trunc);
+  const int nslots = m + 1;
+
+  View1D<Scalar> r("fcg_r", n);
+  View1D<Scalar> u("fcg_u", n);
+  std::vector<View1D<Scalar>> D(static_cast<size_t>(nslots));
+  std::vector<View1D<Scalar>> AD(static_cast<size_t>(nslots));
+  std::vector<Real> dAd(static_cast<size_t>(nslots), 0.0);
+  for (int i = 0; i < nslots; ++i) {
+    D[static_cast<size_t>(i)] = View1D<Scalar>("fcg_D", n);
+    AD[static_cast<size_t>(i)] = View1D<Scalar>("fcg_AD", n);
+  }
+
+  A.residual(x, b, r);
+  const Real b_norm = std::max(l2_norm(b, comm), 1e-300);
+  const Real r0 = l2_norm(r, comm);
+  if (r0 <= opts.abs_tol || r0 / b_norm <= opts.rel_tol) {
+    return {true, 0, r0, r0, r0 / b_norm};
+  }
+
+  for (int it = 1; it <= opts.max_iters; ++it) {
+    M.apply(r, u);
+    const int slot = (it - 1) % nslots;
+    copy(u, D[static_cast<size_t>(slot)]);
+
+    const int k_prev = std::min(it - 1, m);
+    for (int k = 0; k < k_prev; ++k) {
+      const int idx = ((it - 2 - k) % nslots + nslots) % nslots;
+      const Real denom_prev = dAd[static_cast<size_t>(idx)];
+      if (denom_prev > 0.0 && std::isfinite(denom_prev)) {
+        const Real beta = -dot_product(u, AD[static_cast<size_t>(idx)], comm) / denom_prev;
+        axpy(static_cast<Scalar>(beta), D[static_cast<size_t>(idx)], D[static_cast<size_t>(slot)]);
+      }
+    }
+
+    A.spmv(D[static_cast<size_t>(slot)], AD[static_cast<size_t>(slot)]);
+    const Real denom = dot_product(D[static_cast<size_t>(slot)], AD[static_cast<size_t>(slot)], comm);
+    if (denom <= 0.0 || !std::isfinite(denom)) {
+      const Real rn = l2_norm(r, comm);
+      return {rn <= opts.abs_tol || rn / b_norm <= opts.rel_tol, it, r0, rn, rn / b_norm};
+    }
+
+    dAd[static_cast<size_t>(slot)] = denom;
+    const Real alpha = dot_product(D[static_cast<size_t>(slot)], r, comm) / denom;
+    axpy(static_cast<Scalar>(alpha), D[static_cast<size_t>(slot)], x);
+    axpy(static_cast<Scalar>(-alpha), AD[static_cast<size_t>(slot)], r);
+
+    const Real rn = l2_norm(r, comm);
+    if (rn <= opts.abs_tol || rn / b_norm <= opts.rel_tol) {
+      return {true, it, r0, rn, rn / b_norm};
+    }
+  }
+
+  const Real rn = l2_norm(r, comm);
+  return {false, opts.max_iters, r0, rn, rn / b_norm};
+}
+
+/**
  * Preconditioned Conjugate Gradient (PCG) for symmetric positive definite systems.
+ * Automatically dispatches to Notay FCG(5) when M.is_nonlinear() is true (e.g., K-cycle AMG).
  */
 template <typename Scalar>
 SolveResult solve_pcg(
@@ -34,6 +109,9 @@ SolveResult solve_pcg(
     const Preconditioner<Scalar>& M,
     const SolverOptions& opts = {},
     const Communicator& comm = {}) {
+  if (M.is_nonlinear()) {
+    return solve_fcg(A, b, x, M, opts, 5, comm);
+  }
   const Index n = A.num_rows;
   View1D<Scalar> r("pcg_r", n);
   View1D<Scalar> z("pcg_z", n);
@@ -206,7 +284,7 @@ SolveResult solve_fgmres(
   std::vector<Real> H((m + 1) * m, 0.0);
   std::vector<Real> cs(m, 0.0), sn(m, 0.0), g(m + 1, 0.0);
 
-  const Real b_norm = std::max(l2_norm(b, comm), 1e-30);
+  const Real b_norm = std::max(l2_norm(b, comm), 1e-300);
   A.residual(x, b, r);
   const Real r0 = l2_norm(r, comm);
   if (r0 <= opts.abs_tol || r0 / b_norm <= opts.rel_tol) {
@@ -241,7 +319,7 @@ SolveResult solve_fgmres(
       }
       const Real h_next = l2_norm(w, comm);
       H[(j + 1) * m + j] = h_next;
-      if (h_next > 1e-30) {
+      if (h_next > 1e-300) {
         const Scalar inv_h = static_cast<Scalar>(1.0 / h_next);
         Kokkos::parallel_for(
             "fgmres::vj1", n, KOKKOS_LAMBDA(const Index i) { V[j + 1](i) = w(i) * inv_h; });
@@ -259,7 +337,7 @@ SolveResult solve_fgmres(
       const Real a_g = H[j * m + j];
       const Real b_g = H[(j + 1) * m + j];
       const Real denom = std::hypot(a_g, b_g);
-      if (denom > 1e-30) {
+      if (denom > 1e-300) {
         cs[j] = a_g / denom;
         sn[j] = b_g / denom;
       } else {
@@ -285,7 +363,7 @@ SolveResult solve_fgmres(
     for (int i = k_done - 1; i >= 0; --i) {
       Real sum = g[i];
       for (int j = i + 1; j < k_done; ++j) sum -= H[i * m + j] * y[j];
-      y[i] = (std::abs(H[i * m + i]) > 1e-30) ? (sum / H[i * m + i]) : 0.0;
+      y[i] = (std::abs(H[i * m + i]) > 1e-300) ? (sum / H[i * m + i]) : 0.0;
     }
 
     // Update solution: x += sum_j y_j * Z_j

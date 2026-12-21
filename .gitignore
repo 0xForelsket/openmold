@@ -17,3 +17,9 @@ __pycache__/
 .vscode/
 .idea/
 compile_commands.json
+research/lean/.lake/
+research/math/benchmarks/bench_*
+!research/math/benchmarks/*.cpp
+!research/math/benchmarks/*.sh
+studio/node_modules/
+studio/dist/

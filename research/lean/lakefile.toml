@@ -1,0 +1,6 @@
+name = "OpenMoldLean"
+version = "0.1.0"
+defaultTargets = ["OpenMoldLean"]
+
+[[lean_lib]]
+name = "OpenMoldLean"

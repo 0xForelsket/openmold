@@ -117,6 +117,105 @@ HostCSR<Scalar> spgemm_csr(const HostCSR<Scalar>& A, const HostCSR<Scalar>& B) {
   return C;
 }
 
+// Direct O(nnz) Galerkin contraction A_c = P_0^T A P_0 for boolean piecewise-constant
+// prolongation P_0 (exact, avoids triple SpGEMM fill-in and memory overhead).
+template <typename Scalar>
+HostCSR<Scalar> fast_aggregate_galerkin(
+    const HostCSR<Scalar>& A, const std::vector<Index>& agg, Index num_agg) {
+  std::vector<Offset> a_rp(static_cast<size_t>(num_agg) + 1, 0);
+  for (Index i = 0; i < A.rows; ++i) a_rp[static_cast<size_t>(agg[static_cast<size_t>(i)]) + 1]++;
+  for (Index a = 0; a < num_agg; ++a) a_rp[static_cast<size_t>(a) + 1] += a_rp[static_cast<size_t>(a)];
+
+  std::vector<Index> a_nodes(static_cast<size_t>(A.rows));
+  std::vector<Offset> cur = a_rp;
+  for (Index i = 0; i < A.rows; ++i) {
+    a_nodes[static_cast<size_t>(cur[static_cast<size_t>(agg[static_cast<size_t>(i)])]++)] = i;
+  }
+
+  HostCSR<Scalar> Ac;
+  Ac.rows = num_agg;
+  Ac.cols = num_agg;
+  Ac.rp.assign(static_cast<size_t>(num_agg) + 1, 0);
+  Ac.ci.reserve(A.ci.size() / 2 + static_cast<size_t>(num_agg));
+  Ac.val.reserve(A.val.size() / 2 + static_cast<size_t>(num_agg));
+
+  std::vector<Index> marker(static_cast<size_t>(num_agg), -1);
+  std::vector<Scalar> accum(static_cast<size_t>(num_agg), Scalar(0));
+  std::vector<Index> cols;
+  cols.reserve(32);
+
+  for (Index a = 0; a < num_agg; ++a) {
+    cols.clear();
+    for (Offset p = a_rp[static_cast<size_t>(a)]; p < a_rp[static_cast<size_t>(a) + 1]; ++p) {
+      const Index i = a_nodes[static_cast<size_t>(p)];
+      for (Offset k = A.rp[static_cast<size_t>(i)]; k < A.rp[static_cast<size_t>(i) + 1]; ++k) {
+        const Index b = agg[static_cast<size_t>(A.ci[static_cast<size_t>(k)])];
+        const Scalar v = A.val[static_cast<size_t>(k)];
+        if (marker[static_cast<size_t>(b)] != a) {
+          marker[static_cast<size_t>(b)] = a;
+          accum[static_cast<size_t>(b)] = v;
+          cols.push_back(b);
+        } else {
+          accum[static_cast<size_t>(b)] += v;
+        }
+      }
+    }
+    std::sort(cols.begin(), cols.end());
+    for (Index b : cols) {
+      const Scalar ab = accum[static_cast<size_t>(b)];
+      if (b == a || std::abs(ab) > Scalar(0)) {
+        Ac.ci.push_back(b);
+        Ac.val.push_back(ab);
+      }
+    }
+    Ac.rp[static_cast<size_t>(a) + 1] = static_cast<Offset>(Ac.ci.size());
+  }
+  return Ac;
+}
+
+template <typename Scalar>
+bool detect_symmetry(const HostCSR<Scalar>& A) {
+  if (A.rows != A.cols) return false;
+  const Real tol = (sizeof(Scalar) == 4) ? 1e-4 : 1e-10;
+  for (Index i = 0; i < A.rows; ++i) {
+    for (Offset k = A.rp[static_cast<size_t>(i)]; k < A.rp[static_cast<size_t>(i) + 1]; ++k) {
+      const Index j = A.ci[static_cast<size_t>(k)];
+      if (j <= i) continue;
+      const Real aij = static_cast<Real>(A.val[static_cast<size_t>(k)]);
+      Real aji = 0.0;
+      for (Offset kj = A.rp[static_cast<size_t>(j)]; kj < A.rp[static_cast<size_t>(j) + 1]; ++kj) {
+        if (A.ci[static_cast<size_t>(kj)] == i) {
+          aji = static_cast<Real>(A.val[static_cast<size_t>(kj)]);
+          break;
+        }
+      }
+      if (std::abs(aij - aji) > tol * (std::abs(aij) + std::abs(aji) + 1e-300)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+template <typename Scalar>
+bool check_coarse_diagonals_valid(const HostCSR<Scalar>& A, bool require_positive) {
+  for (Index i = 0; i < A.rows; ++i) {
+    bool found = false;
+    Real d = 0.0;
+    for (Offset k = A.rp[static_cast<size_t>(i)]; k < A.rp[static_cast<size_t>(i) + 1]; ++k) {
+      if (A.ci[static_cast<size_t>(k)] == i) {
+        d = static_cast<Real>(A.val[static_cast<size_t>(k)]);
+        found = true;
+        break;
+      }
+    }
+    if (!found || !std::isfinite(d)) return false;
+    if (require_positive && d <= 0.0) return false;
+    if (!require_positive && std::abs(d) <= 1e-300) return false;
+  }
+  return true;
+}
+
 // Pairwise strength-filtered aggregation (Notay AGMG style) for anisotropic semi-coarsening.
 // Returns {aggregate ID per fine DOF, num_aggregates, average strong degree}.
 template <typename Scalar>
@@ -344,7 +443,7 @@ void factorize_dense_lu(Index n, std::vector<Real>& lu, std::vector<Index>& piv)
       }
     }
     const Real diag = lu[k * n + k];
-    if (std::abs(diag) < 1e-30) continue;
+    if (std::abs(diag) < 1e-300) continue;
     for (Index i = k + 1; i < n; ++i) {
       lu[i * n + k] /= diag;
       const Real lik = lu[i * n + k];
@@ -371,8 +470,24 @@ void solve_dense_lu(
     Real sum = y[i];
     for (Index j = i + 1; j < n; ++j) sum -= lu[i * n + j] * x[j];
     const Real diag = lu[i * n + i];
-    x[i] = (std::abs(diag) > 1e-30) ? (sum / diag) : 0.0;
+    x[i] = (std::abs(diag) > 1e-300) ? (sum / diag) : 0.0;
   }
+}
+
+template <typename Scalar>
+void build_dense_lu_from_host(
+    const HostCSR<Scalar>& cur_h, std::vector<Real>& coarse_lu, std::vector<Index>& coarse_piv) {
+  const Index n = cur_h.rows;
+  coarse_lu.assign(static_cast<size_t>(n) * static_cast<size_t>(n), 0.0);
+  for (Index i = 0; i < n; ++i) {
+    for (Offset k = cur_h.rp[static_cast<size_t>(i)]; k < cur_h.rp[static_cast<size_t>(i) + 1];
+         ++k) {
+      coarse_lu[static_cast<size_t>(i) * static_cast<size_t>(n) +
+                static_cast<size_t>(cur_h.ci[static_cast<size_t>(k)])] =
+          static_cast<Real>(cur_h.val[static_cast<size_t>(k)]);
+    }
+  }
+  factorize_dense_lu(n, coarse_lu, coarse_piv);
 }
 
 }  // namespace
@@ -380,28 +495,93 @@ void solve_dense_lu(
 template <typename Scalar>
 AnisotropicAMG<Scalar>::AnisotropicAMG(const CSRMatrix<Scalar>& A, const AMGOptions& opts)
     : opts_(opts) {
+  build_hierarchy(A);
+}
+
+template <typename Scalar>
+void AnisotropicAMG<Scalar>::init_smoother(Level& lvl, int degree) {
+  if (opts_.use_lottes_chebyshev) {
+    lvl.lottes_smoother = std::make_unique<LottesChebyshevSmoother<Scalar>>(lvl.A, degree, true);
+    lvl.cheb_smoother.reset();
+  } else {
+    lvl.cheb_smoother = std::make_unique<ChebyshevSmoother<Scalar>>(lvl.A, degree);
+    lvl.lottes_smoother.reset();
+  }
+}
+
+template <typename Scalar>
+void AnisotropicAMG<Scalar>::refresh_smoother(Level& lvl, int degree) {
+  if (opts_.use_lottes_chebyshev && lvl.lottes_smoother) {
+    lvl.lottes_smoother->update_values(lvl.A);
+  } else {
+    init_smoother(lvl, degree);
+  }
+}
+
+template <typename Scalar>
+void AnisotropicAMG<Scalar>::run_smoother(
+    const Level& lvl, const View1D<Scalar>& b, View1D<Scalar>& x, bool zero_init) const {
+  if (lvl.lottes_smoother) {
+    lvl.lottes_smoother->smooth(b, x, zero_init);
+  } else if (lvl.cheb_smoother) {
+    lvl.cheb_smoother->smooth(b, x, zero_init);
+  }
+}
+
+template <typename Scalar>
+void AnisotropicAMG<Scalar>::build_hierarchy(const CSRMatrix<Scalar>& A) {
+  levels_.clear();
   HostCSR<Scalar> cur_h = copy_to_host(A);
+  is_symmetric_ = detect_symmetry(cur_h);
+
+  // Record finest-level reference metadata for update_values() automatic rebuild fallback guard.
+  finest_rp_ = cur_h.rp;
+  finest_ci_ = cur_h.ci;
+  finest_diag_ref_.assign(static_cast<size_t>(cur_h.rows), 0.0);
+  finest_strongest_col_.assign(static_cast<size_t>(cur_h.rows), -1);
+  Real frob_sq = 0.0;
+  for (Index i = 0; i < cur_h.rows; ++i) {
+    Real max_neg = 0.0;
+    Index best_col = -1;
+    for (Offset k = cur_h.rp[static_cast<size_t>(i)]; k < cur_h.rp[static_cast<size_t>(i) + 1];
+         ++k) {
+      const Index j = cur_h.ci[static_cast<size_t>(k)];
+      const Real v = static_cast<Real>(cur_h.val[static_cast<size_t>(k)]);
+      frob_sq += v * v;
+      if (j == i) {
+        finest_diag_ref_[static_cast<size_t>(i)] = v;
+      } else {
+        const Real w = -v;
+        if (w > max_neg) {
+          max_neg = w;
+          best_col = j;
+        }
+      }
+    }
+    finest_strongest_col_[static_cast<size_t>(i)] = best_col;
+  }
+  finest_frob_ref_ = std::sqrt(frob_sq);
 
   for (int lvl = 0; lvl < opts_.max_levels; ++lvl) {
     Level L;
     L.A = (lvl == 0) ? A : copy_to_device(cur_h);
-    L.res = View1D<Scalar>("amg_res", L.A.num_rows);
-    L.rhs = View1D<Scalar>("amg_rhs", L.A.num_rows);
-    L.sol = View1D<Scalar>("amg_sol", L.A.num_rows);
+    const Index n = L.A.num_rows;
+    L.res = View1D<Scalar>("amg_res", n);
+    L.rhs = View1D<Scalar>("amg_rhs", n);
+    L.sol = View1D<Scalar>("amg_sol", n);
+    if (lvl > 0 && opts_.cycle_type == CycleType::KCycle) {
+      L.kc_c1 = View1D<Scalar>("amg_kc_c1", n);
+      L.kc_v1 = View1D<Scalar>("amg_kc_v1", n);
+      L.kc_r1 = View1D<Scalar>("amg_kc_r1", n);
+      L.kc_d1 = View1D<Scalar>("amg_kc_d1", n);
+      L.kc_w1 = View1D<Scalar>("amg_kc_w1", n);
+    }
 
     const bool is_coarsest =
         (cur_h.rows <= opts_.max_coarse_size) || (lvl == opts_.max_levels - 1);
 
     if (is_coarsest) {
-      const Index n = cur_h.rows;
-      L.coarse_lu.assign(static_cast<size_t>(n) * n, 0.0);
-      for (Index i = 0; i < n; ++i) {
-        for (Offset k = cur_h.rp[i]; k < cur_h.rp[i + 1]; ++k) {
-          L.coarse_lu[static_cast<size_t>(i) * n + cur_h.ci[k]] =
-              static_cast<Real>(cur_h.val[k]);
-        }
-      }
-      factorize_dense_lu(n, L.coarse_lu, L.coarse_piv);
+      build_dense_lu_from_host(cur_h, L.coarse_lu, L.coarse_piv);
       levels_.push_back(std::move(L));
       break;
     }
@@ -412,24 +592,16 @@ AnisotropicAMG<Scalar>::AnisotropicAMG(const CSRMatrix<Scalar>& A, const AMGOpti
       // Fallback: coarsening stalled; terminate hierarchy here with direct solve if small,
       // otherwise smoother-only bottom level.
       if (cur_h.rows <= 512) {
-        const Index n = cur_h.rows;
-        L.coarse_lu.assign(static_cast<size_t>(n) * n, 0.0);
-        for (Index i = 0; i < n; ++i) {
-          for (Offset k = cur_h.rp[i]; k < cur_h.rp[i + 1]; ++k) {
-            L.coarse_lu[static_cast<size_t>(i) * n + cur_h.ci[k]] =
-                static_cast<Real>(cur_h.val[k]);
-          }
-        }
-        factorize_dense_lu(n, L.coarse_lu, L.coarse_piv);
+        build_dense_lu_from_host(cur_h, L.coarse_lu, L.coarse_piv);
       } else {
-        L.smoother = std::make_unique<ChebyshevSmoother<Scalar>>(L.A, opts_.smoother_degree + 2);
+        init_smoother(L, opts_.smoother_degree + 2);
       }
       levels_.push_back(std::move(L));
       break;
     }
 
-    HostCSR<Scalar> P0 = build_tentative_prolongation<Scalar>(agg1, n_agg1);
-    HostCSR<Scalar> P_h;
+    std::vector<Index> final_agg = agg1;
+    Index final_n_agg = n_agg1;
 
     // In 1D anisotropic thin-wall BLM stacks (avg_strong_deg <= 2.6), single-pairwise 2x
     // semi-coarsening lets 1-step smoothed prolongation construct exact linear hat functions.
@@ -438,33 +610,175 @@ AnisotropicAMG<Scalar>::AnisotropicAMG(const CSRMatrix<Scalar>& A, const AMGOpti
     const bool do_second_pass =
         opts_.double_pairwise && (avg_deg1 > 2.6) && (n_agg1 > opts_.max_coarse_size);
     if (do_second_pass) {
-      HostCSR<Scalar> R0 = transpose_csr(P0);
-      HostCSR<Scalar> A1 = spgemm_csr(R0, spgemm_csr(cur_h, P0));
+      HostCSR<Scalar> A1 = fast_aggregate_galerkin(cur_h, agg1, n_agg1);
       auto [agg2, n_agg2, avg_deg2] = pairwise_strong_aggregation(A1, opts_.strength_threshold);
       (void)avg_deg2;
       if (n_agg2 < static_cast<Index>(0.85 * n_agg1)) {
-        std::vector<Index> agg_combined(cur_h.rows);
-        for (Index i = 0; i < cur_h.rows; ++i) agg_combined[i] = agg2[agg1[i]];
-        P0 = build_tentative_prolongation<Scalar>(agg_combined, n_agg2);
+        final_agg.resize(static_cast<size_t>(cur_h.rows));
+        for (Index i = 0; i < cur_h.rows; ++i) {
+          final_agg[static_cast<size_t>(i)] = agg2[static_cast<size_t>(agg1[static_cast<size_t>(i)])];
+        }
+        final_n_agg = n_agg2;
       }
     }
 
+    L.agg = final_agg;
+    L.num_agg = final_n_agg;
+    HostCSR<Scalar> P0 = build_tentative_prolongation<Scalar>(final_agg, final_n_agg);
+    HostCSR<Scalar> Ac_h;
+
     if (opts_.smooth_prolongation) {
-      P_h = smooth_prolongation_matrix(cur_h, P0, opts_.strength_threshold, opts_.prolong_omega);
+      HostCSR<Scalar> P_h =
+          smooth_prolongation_matrix(cur_h, P0, opts_.strength_threshold, opts_.prolong_omega);
+      HostCSR<Scalar> R_h = transpose_csr(P_h);
+      Ac_h = spgemm_csr(R_h, spgemm_csr(cur_h, P_h));
+      L.P = copy_to_device(P_h);
+      L.R = copy_to_device(R_h);
+      // Cache host transfer operators for O(nnz) Two-Tier update_values().
+      L.P_h = {P_h.rows, P_h.cols, std::move(P_h.rp), std::move(P_h.ci), std::move(P_h.val)};
+      L.R_h = {R_h.rows, R_h.cols, std::move(R_h.rp), std::move(R_h.ci), std::move(R_h.val)};
     } else {
-      P_h = std::move(P0);
+      // Notay AGMG: direct O(nnz) aggregate contraction avoids triple SpGEMM completely!
+      Ac_h = fast_aggregate_galerkin(cur_h, final_agg, final_n_agg);
+      HostCSR<Scalar> R_h = transpose_csr(P0);
+      L.P = copy_to_device(P0);
+      L.R = copy_to_device(R_h);
     }
 
-    HostCSR<Scalar> R_h = transpose_csr(P_h);
-    HostCSR<Scalar> Ac_h = spgemm_csr(R_h, spgemm_csr(cur_h, P_h));
-
-    L.P = copy_to_device(P_h);
-    L.R = copy_to_device(R_h);
-    L.smoother = std::make_unique<ChebyshevSmoother<Scalar>>(L.A, opts_.smoother_degree);
+    init_smoother(L, opts_.smoother_degree);
     levels_.push_back(std::move(L));
 
     cur_h = std::move(Ac_h);
   }
+  num_full_builds_++;
+}
+
+template <typename Scalar>
+void AnisotropicAMG<Scalar>::rebuild(const CSRMatrix<Scalar>& A_new) {
+  build_hierarchy(A_new);
+}
+
+template <typename Scalar>
+void AnisotropicAMG<Scalar>::update_values(const CSRMatrix<Scalar>& A_new) {
+  if (levels_.empty() || A_new.num_rows != levels_[0].A.num_rows ||
+      A_new.num_cols != levels_[0].A.num_cols || A_new.nnz != levels_[0].A.nnz) {
+    build_hierarchy(A_new);
+    return;
+  }
+
+  HostCSR<Scalar> cur_h = copy_to_host(A_new);
+
+  // Guard 1: exact sparsity pattern check.
+  if (cur_h.rp != finest_rp_ || cur_h.ci != finest_ci_) {
+    build_hierarchy(A_new);
+    return;
+  }
+
+  // Guard 2: symmetry regime preservation.
+  if (detect_symmetry(cur_h) != is_symmetric_) {
+    build_hierarchy(A_new);
+    return;
+  }
+
+  // Guard 3 (Theorem G.2): operator norm, diagonal sign/drift, and strong-edge shift guard.
+  Real frob_sq = 0.0;
+  for (const Scalar v : cur_h.val) {
+    const Real vr = static_cast<Real>(v);
+    frob_sq += vr * vr;
+  }
+  const Real frob_new = std::sqrt(frob_sq);
+  if (!std::isfinite(frob_new) || frob_new <= 1e-300 || finest_frob_ref_ <= 1e-300) {
+    build_hierarchy(A_new);
+    return;
+  }
+  const Real global_ratio = frob_new / finest_frob_ref_;
+
+  Index diag_drift_rows = 0;
+  Index strong_flip_rows = 0;
+  for (Index i = 0; i < cur_h.rows; ++i) {
+    Real d_new = 0.0;
+    Real max_neg = 0.0;
+    Real w_old_strong = 0.0;
+    const Index old_col = finest_strongest_col_[static_cast<size_t>(i)];
+
+    for (Offset k = cur_h.rp[static_cast<size_t>(i)]; k < cur_h.rp[static_cast<size_t>(i) + 1];
+         ++k) {
+      const Index j = cur_h.ci[static_cast<size_t>(k)];
+      const Real v = static_cast<Real>(cur_h.val[static_cast<size_t>(k)]);
+      if (j == i) {
+        d_new = v;
+      } else {
+        const Real w = -v;
+        if (w > max_neg) max_neg = w;
+        if (j == old_col) w_old_strong = w;
+      }
+    }
+
+    if (!std::isfinite(d_new)) {
+      build_hierarchy(A_new);
+      return;
+    }
+    const Real d_ref = finest_diag_ref_[static_cast<size_t>(i)];
+    if (std::abs(d_ref) > 1e-300) {
+      if (d_new * d_ref <= 0.0) {
+        build_hierarchy(A_new);
+        return;
+      }
+      const Real rel_r = (std::abs(d_new) / std::abs(d_ref)) / global_ratio;
+      if (rel_r > 10.0 || rel_r < 0.1) {
+        diag_drift_rows++;
+      }
+    }
+    if (old_col >= 0 && max_neg > 0.0) {
+      if (w_old_strong < opts_.strength_threshold * max_neg) {
+        strong_flip_rows++;
+      }
+    }
+  }
+
+  const Index drift_limit = std::max<Index>(1, static_cast<Index>(0.25 * cur_h.rows));
+  if (diag_drift_rows > drift_limit || strong_flip_rows > drift_limit) {
+    build_hierarchy(A_new);
+    return;
+  }
+
+  // Tier-2 Fast Numeric Refresh: recompute only Galerkin coarse values, coarsest LU,
+  // and Lottes smoother bounds while reusing existing aggregates / P / R!
+  const int n_lvls = static_cast<int>(levels_.size());
+  std::vector<HostCSR<Scalar>> coarse_ops(static_cast<size_t>(n_lvls));
+  coarse_ops[0] = std::move(cur_h);
+
+  for (int lvl = 0; lvl < n_lvls - 1; ++lvl) {
+    const Level& L = levels_[static_cast<size_t>(lvl)];
+    if (!opts_.smooth_prolongation) {
+      coarse_ops[static_cast<size_t>(lvl) + 1] =
+          fast_aggregate_galerkin(coarse_ops[static_cast<size_t>(lvl)], L.agg, L.num_agg);
+    } else {
+      HostCSR<Scalar> P_h{L.P_h.rows, L.P_h.cols, L.P_h.rp, L.P_h.ci, L.P_h.val};
+      HostCSR<Scalar> R_h{L.R_h.rows, L.R_h.cols, L.R_h.rp, L.R_h.ci, L.R_h.val};
+      coarse_ops[static_cast<size_t>(lvl) + 1] =
+          spgemm_csr(R_h, spgemm_csr(coarse_ops[static_cast<size_t>(lvl)], P_h));
+    }
+    if (!check_coarse_diagonals_valid(coarse_ops[static_cast<size_t>(lvl) + 1], is_symmetric_)) {
+      build_hierarchy(A_new);
+      return;
+    }
+  }
+
+  for (int lvl = 0; lvl < n_lvls; ++lvl) {
+    Level& L = levels_[static_cast<size_t>(lvl)];
+    L.A = (lvl == 0) ? A_new : copy_to_device(coarse_ops[static_cast<size_t>(lvl)]);
+    if (lvl == n_lvls - 1) {
+      if (!L.coarse_lu.empty()) {
+        build_dense_lu_from_host(coarse_ops[static_cast<size_t>(lvl)], L.coarse_lu, L.coarse_piv);
+      } else {
+        refresh_smoother(L, opts_.smoother_degree + 2);
+      }
+    } else {
+      refresh_smoother(L, opts_.smoother_degree);
+    }
+  }
+  num_value_updates_++;
 }
 
 template <typename Scalar>
@@ -487,64 +801,209 @@ void AnisotropicAMG<Scalar>::solve_coarsest(
     auto x_h = Kokkos::create_mirror_view(x);
     for (Index i = 0; i < n; ++i) x_h(i) = static_cast<Scalar>(x_vec[i]);
     Kokkos::deep_copy(x, x_h);
-  } else if (lvl.smoother) {
-    lvl.smoother->smooth(b, x, true);
+  } else if (lvl.lottes_smoother || lvl.cheb_smoother) {
+    run_smoother(lvl, b, x, true);
   } else {
     fill(x, Scalar(0));
   }
 }
 
 template <typename Scalar>
-void AnisotropicAMG<Scalar>::v_cycle(
+void AnisotropicAMG<Scalar>::kcycle_coarse_solve(
+    int lvl, const View1D<Scalar>& bc, View1D<Scalar>& xc) const {
+  const Level& L = levels_[static_cast<size_t>(lvl)];
+  if (lvl == static_cast<int>(levels_.size()) - 1) {
+    solve_coarsest(L, bc, xc);
+    return;
+  }
+
+  // Step 1: First coarse multigrid solve c1 = B_lvl(bc), v1 = A_lvl * c1.
+  cycle(lvl, bc, L.kc_c1, true);
+  L.A.spmv(L.kc_c1, L.kc_v1);
+
+  // Notay Algorithm 3.2: FCG(2) for symmetric SPD matrices, GCR(2) for non-symmetric matrices.
+  const Real rho1 =
+      is_symmetric_ ? dot_product(L.kc_c1, L.kc_v1) : dot_product(L.kc_v1, L.kc_v1);
+  const Real alpha1 =
+      is_symmetric_ ? dot_product(L.kc_c1, bc) : dot_product(L.kc_v1, bc);
+  if (rho1 <= 0.0 || !std::isfinite(rho1)) {
+    copy(L.kc_c1, xc);
+    return;
+  }
+  const Real coeff1 = alpha1 / rho1;
+
+  // Residual after 1st step: r1 = bc - coeff1 * v1.
+  waxpby(Scalar(1), bc, static_cast<Scalar>(-coeff1), L.kc_v1, L.kc_r1);
+  const Real nrm_b = l2_norm(bc);
+  const Real nrm_r1 = l2_norm(L.kc_r1);
+
+  auto c1_v = L.kc_c1;
+  const Scalar c1_s = static_cast<Scalar>(coeff1);
+  if (nrm_r1 <= opts_.kcycle_tol * nrm_b) {
+    // Early exit (Theorem D): 1st coarse solve already reduced residual by >= 4x.
+    Kokkos::parallel_for(
+        "amg::kcycle_exit1",
+        L.A.num_rows,
+        KOKKOS_LAMBDA(const Index i) { xc(i) = c1_s * c1_v(i); });
+    return;
+  }
+
+  // Step 2: Second coarse multigrid solve d1 = B_lvl(r1), w1 = A_lvl * d1.
+  cycle(lvl, L.kc_r1, L.kc_d1, true);
+  L.A.spmv(L.kc_d1, L.kc_w1);
+
+  const Real gamma =
+      is_symmetric_ ? dot_product(L.kc_d1, L.kc_v1) : dot_product(L.kc_w1, L.kc_v1);
+  const Real beta =
+      is_symmetric_ ? dot_product(L.kc_d1, L.kc_w1) : dot_product(L.kc_w1, L.kc_w1);
+  const Real alpha2 =
+      is_symmetric_ ? dot_product(L.kc_d1, L.kc_r1) : dot_product(L.kc_w1, L.kc_r1);
+  const Real rho2 = beta - (gamma * gamma) / rho1;
+  if (rho2 <= 1e-30 * std::max(beta, 1e-300) || !std::isfinite(rho2)) {
+    Kokkos::parallel_for(
+        "amg::kcycle_fallback",
+        L.A.num_rows,
+        KOKKOS_LAMBDA(const Index i) { xc(i) = c1_s * c1_v(i); });
+    return;
+  }
+
+  const Scalar w_c1 = static_cast<Scalar>(coeff1 - (gamma * alpha2) / (rho1 * rho2));
+  const Scalar w_d1 = static_cast<Scalar>(alpha2 / rho2);
+  waxpby(w_c1, L.kc_c1, w_d1, L.kc_d1, xc);
+}
+
+template <typename Scalar>
+void AnisotropicAMG<Scalar>::cycle(
     int lvl, const View1D<Scalar>& b, View1D<Scalar>& x, bool zero_init) const {
-  const Level& L = levels_[lvl];
+  const Level& L = levels_[static_cast<size_t>(lvl)];
   if (lvl == static_cast<int>(levels_.size()) - 1) {
     solve_coarsest(L, b, x);
     return;
   }
 
   // 1. Pre-smoothing
-  L.smoother->smooth(b, x, zero_init);
+  run_smoother(L, b, x, zero_init);
 
   // 2. Residual r = b - A * x
   L.A.residual(x, b, L.res);
 
   // 3. Restriction b_c = R * r
-  const Level& Lc = levels_[lvl + 1];
+  const Level& Lc = levels_[static_cast<size_t>(lvl) + 1];
   L.R.spmv(L.res, Lc.rhs);
 
-  // 4. Coarse grid solve (recursive V-cycle)
-  v_cycle(lvl + 1, Lc.rhs, Lc.sol, true);
+  // 4. Coarse grid solve (Notay K-cycle on intermediate coarse levels, or V-cycle)
+  if (opts_.cycle_type == CycleType::KCycle &&
+      (lvl + 1 < static_cast<int>(levels_.size()) - 1)) {
+    kcycle_coarse_solve(lvl + 1, Lc.rhs, Lc.sol);
+  } else {
+    cycle(lvl + 1, Lc.rhs, Lc.sol, true);
+  }
 
   // 5. Prolongation & correction: x += P * e_c
   L.P.spmv(Lc.sol, L.res);
   axpy(Scalar(1), L.res, x);
 
   // 6. Post-smoothing
-  L.smoother->smooth(b, x, false);
+  run_smoother(L, b, x, false);
 }
 
 template <typename Scalar>
 void AnisotropicAMG<Scalar>::apply(const View1D<Scalar>& r, View1D<Scalar>& z) const {
-  v_cycle(0, r, z, true);
+  cycle(0, r, z, true);
 }
 
 // Explicit template instantiations for FP64 and FP32.
 template class AnisotropicAMG<Real>;
 template class AnisotropicAMG<Real32>;
 
-// --- Mixed-Precision AMG Wrapper ---
+// --- Mixed-Precision AMG Wrapper (Nullspace-Preserving Max-Entry Scaling) ---
+CSRMatrix<Real32> MixedPrecisionAMG::scale_and_cast_fp32(
+    const CSRMatrix<Real>& A_fp64, Real& out_scale) {
+  auto v64 = A_fp64.values;
+  Real max_entry = 0.0;
+  Kokkos::parallel_reduce(
+      "mp_amg::max_entry",
+      v64.extent(0),
+      KOKKOS_LAMBDA(const Offset k, Real& lmax) {
+        const Real a = Kokkos::abs(v64(k));
+        if (a > lmax) lmax = a;
+      },
+      Kokkos::Max<Real>(max_entry));
+
+  out_scale = (max_entry > 1e-300 && std::isfinite(max_entry)) ? max_entry : 1.0;
+  const Real inv_scale = 1.0 / out_scale;
+
+  CSRMatrix<Real32> A32;
+  A32.num_rows = A_fp64.num_rows;
+  A32.num_cols = A_fp64.num_cols;
+  A32.nnz = A_fp64.nnz;
+  A32.row_ptr = View1D<Offset>("mp_amg_rp", A_fp64.row_ptr.extent(0));
+  A32.col_idx = View1D<Index>("mp_amg_ci", A_fp64.col_idx.extent(0));
+  A32.values = View1D<Real32>("mp_amg_val", A_fp64.values.extent(0));
+  Kokkos::deep_copy(A32.row_ptr, A_fp64.row_ptr);
+  Kokkos::deep_copy(A32.col_idx, A_fp64.col_idx);
+
+  auto v32 = A32.values;
+  Kokkos::parallel_for(
+      "mp_amg::scale_cast",
+      v64.extent(0),
+      KOKKOS_LAMBDA(const Offset k) { v32(k) = static_cast<Real32>(inv_scale * v64(k)); });
+  A32.extract_diagonal();
+  return A32;
+}
+
 MixedPrecisionAMG::MixedPrecisionAMG(const CSRMatrix<Real>& A_fp64, const AMGOptions& opts) {
-  CSRMatrix<Real32> A_fp32 = A_fp64.cast<Real32>();
+  CSRMatrix<Real32> A_fp32 = scale_and_cast_fp32(A_fp64, scale_);
   amg_fp32_ = std::make_unique<AnisotropicAMG<Real32>>(A_fp32, opts);
   r32_ = View1D<Real32>("mp_amg_r32", A_fp64.num_rows);
   z32_ = View1D<Real32>("mp_amg_z32", A_fp64.num_rows);
 }
 
+void MixedPrecisionAMG::update_values(const CSRMatrix<Real>& A_fp64_new) {
+  CSRMatrix<Real32> A_fp32 = scale_and_cast_fp32(A_fp64_new, scale_);
+  if (r32_.extent(0) != static_cast<size_t>(A_fp64_new.num_rows)) {
+    r32_ = View1D<Real32>("mp_amg_r32", A_fp64_new.num_rows);
+    z32_ = View1D<Real32>("mp_amg_z32", A_fp64_new.num_rows);
+  }
+  amg_fp32_->update_values(A_fp32);
+}
+
 void MixedPrecisionAMG::apply(const View1D<Real>& r, View1D<Real>& z) const {
-  cast_vector(r, r32_);
+  const Index n = static_cast<Index>(r.extent(0));
+  if (n == 0) return;
+
+  // Normalize RHS in FP64 into [-1, 1] before casting to FP32 so neither extreme matrix
+  // scales (e.g. 1e40) nor tiny FGMRES/Krylov residual vectors ever underflow/overflow FP32.
+  Real r_max = 0.0;
+  Kokkos::parallel_reduce(
+      "mp_amg::r_max",
+      n,
+      KOKKOS_LAMBDA(const Index i, Real& lmax) {
+        const Real a = Kokkos::abs(r(i));
+        if (a > lmax) lmax = a;
+      },
+      Kokkos::Max<Real>(r_max));
+
+  if (r_max <= 0.0 || !std::isfinite(r_max)) {
+    fill(z, Real(0));
+    return;
+  }
+
+  const Real inv_rmax = 1.0 / r_max;
+  auto r32 = r32_;
+  Kokkos::parallel_for(
+      "mp_amg::pre_scale",
+      n,
+      KOKKOS_LAMBDA(const Index i) { r32(i) = static_cast<Real32>(inv_rmax * r(i)); });
+
   amg_fp32_->apply(r32_, z32_);
-  cast_vector(z32_, z);
+
+  const Real post_scale = r_max / scale_;
+  auto z32 = z32_;
+  Kokkos::parallel_for(
+      "mp_amg::post_scale",
+      n,
+      KOKKOS_LAMBDA(const Index i) { z(i) = post_scale * static_cast<Real>(z32(i)); });
 }
 
 }  // namespace openmold::linalg
