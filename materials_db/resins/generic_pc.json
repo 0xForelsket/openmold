@@ -1,0 +1,81 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "generic-pc-v1",
+    "name": "Generic Optical/Engineering Grade Polycarbonate",
+    "family": "PC",
+    "polymer_class": "amorphous",
+    "filler": null,
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Representative high-temperature amorphous polycarbonate with high Newtonian transition stress."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.22,
+      "tau_star": 350000.0,
+      "D1": 4.0e11,
+      "D2": 423.15,
+      "D3": 0.0,
+      "A1": 27.0,
+      "A2_tilde": 51.6
+    },
+    "no_flow_temp_K": 453.15,
+    "eta_max_Pa_s": 1.0e7
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 423.15,
+      "b6": 3.8e-7,
+      "b1m": 8.56e-4,
+      "b2m": 5.4e-7,
+      "b3m": 1.90e8,
+      "b4m": 3.8e-3,
+      "b1s": 8.56e-4,
+      "b2s": 1.85e-7,
+      "b3s": 2.70e8,
+      "b4s": 2.1e-3,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [300.0, 1200.0],
+      [423.15, 1650.0],
+      [573.15, 2050.0],
+      [603.15, 2120.0]
+    ],
+    "k_table_W_mK": [
+      [300.0, 0.20],
+      [450.0, 0.22],
+      [603.15, 0.23]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2.4e9,
+      "nu": 0.38,
+      "cte_1_K": 6.8e-5
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 423.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [553.15, 593.15],
+    "mold_temp_K": [353.15, 383.15],
+    "eject_temp_K": 403.15
+  }
+}

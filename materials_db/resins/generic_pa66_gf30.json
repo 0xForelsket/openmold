@@ -1,0 +1,93 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "generic-pa66-gf30-v1",
+    "name": "Generic 30% Short Glass Fiber Reinforced PA66",
+    "family": "PA66",
+    "polymer_class": "semi_crystalline",
+    "filler": {
+      "type": "short_glass_fiber",
+      "weight_fraction": 0.30,
+      "aspect_ratio": 25.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Reference 30 wt% short glass fiber reinforced Polyamide 6,6 benchmark grade matching OpenMold ARCHITECTURE.md Section 7.1."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.28,
+      "tau_star": 85000.0,
+      "D1": 1.2e11,
+      "D2": 323.15,
+      "D3": 0.0,
+      "A1": 26.5,
+      "A2_tilde": 51.6
+    },
+    "no_flow_temp_K": 518.15,
+    "eta_max_Pa_s": 1.0e7
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 528.15,
+      "b6": 1.8e-7,
+      "b1m": 8.9e-4,
+      "b2m": 5.8e-7,
+      "b3m": 1.6e8,
+      "b4m": 4.2e-3,
+      "b1s": 8.1e-4,
+      "b2s": 3.1e-7,
+      "b3s": 2.9e8,
+      "b4s": 2.6e-3,
+      "b7": 6.5e-5,
+      "b8": 0.055,
+      "b9": 1.2e-8
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [300.0, 1450.0],
+      [530.0, 2650.0],
+      [560.0, 2200.0]
+    ],
+    "k_table_W_mK": [
+      [300.0, 0.31],
+      [560.0, 0.24]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2.8e9,
+      "nu": 0.39,
+      "cte_1_K": 8.5e-5
+    },
+    "fiber": {
+      "E1_Pa": 7.2e10,
+      "E2_Pa": 7.2e10,
+      "nu12": 0.22,
+      "cte1_1_K": 5.0e-6,
+      "cte2_1_K": 5.0e-6
+    },
+    "viscoelastic_prony": {
+      "T_ref_K": 333.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": {
+      "model": "nakamura",
+      "chi_inf": 0.38,
+      "delta_Hf_J_kg": 1.9e5
+    },
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [553.15, 578.15],
+    "mold_temp_K": [353.15, 383.15],
+    "eject_temp_K": 463.15
+  }
+}

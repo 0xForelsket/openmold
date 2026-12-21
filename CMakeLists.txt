@@ -66,6 +66,36 @@ target_include_directories(openmold_io PUBLIC
 )
 target_link_libraries(openmold_io PUBLIC openmold_mesh)
 
+add_library(openmold_materials STATIC
+  core/materials/src/opms.cpp
+)
+target_include_directories(openmold_materials PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/materials/include
+)
+target_link_libraries(openmold_materials PUBLIC openmold_common)
+
+add_library(openmold_process STATIC
+  core/process/src/controller.cpp
+)
+target_include_directories(openmold_process PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/process/include
+)
+target_link_libraries(openmold_process PUBLIC openmold_common)
+
+add_library(openmold_fvm STATIC
+  core/fvm/src/fill_pack_solver.cpp
+)
+target_include_directories(openmold_fvm PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/fvm/include
+)
+target_link_libraries(openmold_fvm PUBLIC
+  openmold_common
+  openmold_mesh
+  openmold_linalg
+  openmold_materials
+  openmold_process
+)
+
 # --- Python SDK (nanobind, BSD-3-Clause) ---
 if(OPENMOLD_ENABLE_PYTHON)
   find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
@@ -84,6 +114,9 @@ if(OPENMOLD_ENABLE_PYTHON)
     openmold_mesh
     openmold_linalg
     openmold_io
+    openmold_materials
+    openmold_process
+    openmold_fvm
   )
   set_target_properties(_openmold_core PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python/openmold"
@@ -93,9 +126,16 @@ if(OPENMOLD_ENABLE_PYTHON)
     ${CMAKE_BINARY_DIR}/python/openmold/__init__.py
     COPYONLY
   )
+  foreach(_mat_py __init__.py opms_validator.py curve_fitter.py udb_importer.py)
+    configure_file(
+      ${CMAKE_CURRENT_SOURCE_DIR}/python/openmold/materials/${_mat_py}
+      ${CMAKE_BINARY_DIR}/python/openmold/materials/${_mat_py}
+      COPYONLY
+    )
+  endforeach()
 endif()
 
-# --- Phase 0 Verification & Validation Tests (Catch2, BSL-1.0) ---
+# --- Verification & Validation Tests (Catch2, BSL-1.0) ---
 if(OPENMOLD_BUILD_TESTS)
   enable_testing()
   FetchContent_Declare(
@@ -121,4 +161,24 @@ if(OPENMOLD_BUILD_TESTS)
     Catch2::Catch2
   )
   catch_discover_tests(openmold_phase0_tests)
+
+  add_executable(openmold_phase1_tests
+    vv/phase1/test_main.cpp
+    vv/phase1/test_materials.cpp
+    vv/phase1/test_process.cpp
+    vv/phase1/test_fvm_fill_pack.cpp
+  )
+  target_compile_definitions(openmold_phase1_tests PRIVATE
+    OPENMOLD_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  target_link_libraries(openmold_phase1_tests PRIVATE
+    openmold_mesh
+    openmold_linalg
+    openmold_io
+    openmold_materials
+    openmold_process
+    openmold_fvm
+    Catch2::Catch2
+  )
+  catch_discover_tests(openmold_phase1_tests)
 endif()

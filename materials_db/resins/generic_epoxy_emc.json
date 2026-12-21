@@ -1,0 +1,93 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "generic-epoxy-emc-v1",
+    "name": "Generic Silica-Filled Epoxy Molding Compound (EMC)",
+    "family": "Epoxy-EMC",
+    "polymer_class": "thermoset",
+    "filler": {
+      "type": "fused_silica",
+      "weight_fraction": 0.75,
+      "aspect_ratio": 1.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Representative thermoset epoxy molding compound for IC encapsulation with Castro-Macosko reactive viscosity and Kamal-Sourour cure kinetics."
+  },
+  "rheology": {
+    "model": "castro_macosko",
+    "params": {
+      "n": 0.45,
+      "tau_star": 12000.0,
+      "B": 1.5e-6,
+      "Tb": 7200.0,
+      "alpha_g": 0.32,
+      "C1": 2.1,
+      "C2": 1.2
+    },
+    "eta_max_Pa_s": 1.0e7
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 408.15,
+      "b6": 2.8e-7,
+      "b1m": 5.48e-4,
+      "b2m": 3.2e-7,
+      "b3m": 3.40e8,
+      "b4m": 2.8e-3,
+      "b1s": 5.48e-4,
+      "b2s": 1.4e-7,
+      "b3s": 4.50e8,
+      "b4s": 1.8e-3,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [300.0, 980.0],
+      [408.15, 1180.0],
+      [473.15, 1280.0]
+    ],
+    "k_table_W_mK": [
+      [300.0, 0.78],
+      [408.15, 0.74],
+      [473.15, 0.70]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 1.65e10,
+      "nu": 0.25,
+      "cte_1_K": 1.6e-5
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 408.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": {
+      "model": "kamal_sourour",
+      "A1_1_s": 1.2e4,
+      "E1_J_mol": 5.8e4,
+      "A2_1_s": 3.5e6,
+      "E2_J_mol": 6.5e4,
+      "m": 0.9,
+      "n": 1.6,
+      "H_tot_J_kg": 7.5e4,
+      "cure_shrinkage": 0.008
+    }
+  },
+  "processing_window": {
+    "melt_temp_K": [353.15, 373.15],
+    "mold_temp_K": [438.15, 458.15],
+    "eject_temp_K": 448.15
+  }
+}

@@ -1,0 +1,280 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openmold.org/schemas/opms.v1.schema.json",
+  "title": "Open Polymer Material Standard (OPMS) v1",
+  "description": "Strict SI-unit material schema for 3D injection molding simulation (rheology, 2-domain Modified Tait pvT, thermal tables, mechanics, cure/crystallization kinetics, and processing window).",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "metadata",
+    "rheology",
+    "pvt",
+    "thermal",
+    "processing_window"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "opms.v1"
+    },
+    "metadata": {
+      "type": "object",
+      "required": ["id", "family", "source", "validation_status"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "family": { "type": "string", "minLength": 1 },
+        "manufacturer": { "type": "string" },
+        "grade": { "type": "string" },
+        "polymer_class": {
+          "type": "string",
+          "enum": ["amorphous", "semi_crystalline", "thermoset", "elastomer"]
+        },
+        "filler": {
+          "type": ["object", "null"],
+          "properties": {
+            "type": { "type": "string" },
+            "weight_fraction": { "type": "number", "minimum": 0.0, "maximum": 0.95 },
+            "aspect_ratio": { "type": "number", "exclusiveMinimum": 0.0 }
+          },
+          "required": ["type", "weight_fraction"]
+        },
+        "source": { "type": "string" },
+        "validation_status": {
+          "type": "string",
+          "enum": ["verified", "provisional", "imported", "experimental"]
+        },
+        "notes": { "type": "string" }
+      }
+    },
+    "rheology": {
+      "type": "object",
+      "required": ["model", "params"],
+      "properties": {
+        "model": {
+          "type": "string",
+          "enum": ["cross_wlf", "castro_macosko", "power_law"]
+        },
+        "no_flow_temp_K": { "type": "number", "exclusiveMinimum": 0.0 },
+        "eta_max_Pa_s": { "type": "number", "exclusiveMinimum": 0.0 },
+        "params": { "type": "object" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "model": { "const": "cross_wlf" } } },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "required": ["n", "tau_star", "D1", "D2", "D3", "A1", "A2_tilde"],
+                "properties": {
+                  "n": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+                  "tau_star": { "type": "number", "exclusiveMinimum": 0.0 },
+                  "D1": { "type": "number", "exclusiveMinimum": 0.0 },
+                  "D2": { "type": "number", "exclusiveMinimum": 0.0 },
+                  "D3": { "type": "number", "minimum": 0.0 },
+                  "A1": { "type": "number", "exclusiveMinimum": 0.0 },
+                  "A2_tilde": { "type": "number", "exclusiveMinimum": 0.0 }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "model": { "const": "castro_macosko" } } },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "required": ["n", "tau_star", "B", "Tb", "alpha_g", "C1", "C2"],
+                "properties": {
+                  "n": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+                  "tau_star": { "type": "number", "exclusiveMinimum": 0.0 },
+                  "B": { "type": "number", "exclusiveMinimum": 0.0 },
+                  "Tb": { "type": "number", "exclusiveMinimum": 0.0 },
+                  "alpha_g": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+                  "C1": { "type": "number", "minimum": 0.0 },
+                  "C2": { "type": "number", "minimum": 0.0 }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "model": { "const": "power_law" } } },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "required": ["K", "n"],
+                "properties": {
+                  "K": { "type": "number", "exclusiveMinimum": 0.0 },
+                  "n": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "pvt": {
+      "type": "object",
+      "required": ["model", "params"],
+      "properties": {
+        "model": { "const": "modified_tait_2domain" },
+        "params": {
+          "type": "object",
+          "required": [
+            "b5", "b6",
+            "b1m", "b2m", "b3m", "b4m",
+            "b1s", "b2s", "b3s", "b4s",
+            "b7", "b8", "b9"
+          ],
+          "properties": {
+            "b5": { "type": "number", "exclusiveMinimum": 0.0 },
+            "b6": { "type": "number", "minimum": 0.0 },
+            "b1m": { "type": "number", "exclusiveMinimum": 0.0 },
+            "b2m": { "type": "number", "minimum": 0.0 },
+            "b3m": { "type": "number", "exclusiveMinimum": 0.0 },
+            "b4m": { "type": "number", "minimum": 0.0 },
+            "b1s": { "type": "number", "exclusiveMinimum": 0.0 },
+            "b2s": { "type": "number", "minimum": 0.0 },
+            "b3s": { "type": "number", "exclusiveMinimum": 0.0 },
+            "b4s": { "type": "number", "minimum": 0.0 },
+            "b7": { "type": "number", "minimum": 0.0 },
+            "b8": { "type": "number", "minimum": 0.0 },
+            "b9": { "type": "number", "minimum": 0.0 }
+          }
+        }
+      }
+    },
+    "thermal": {
+      "type": "object",
+      "required": ["cp_table_J_kgK", "k_table_W_mK"],
+      "properties": {
+        "cp_table_J_kgK": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              { "type": "number", "exclusiveMinimum": 0.0 },
+              { "type": "number", "exclusiveMinimum": 0.0 }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "k_table_W_mK": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              { "type": "number", "exclusiveMinimum": 0.0 },
+              { "type": "number", "exclusiveMinimum": 0.0 }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        }
+      }
+    },
+    "mechanics": {
+      "type": "object",
+      "properties": {
+        "matrix": {
+          "type": "object",
+          "required": ["E_Pa", "nu", "cte_1_K"],
+          "properties": {
+            "E_Pa": { "type": "number", "exclusiveMinimum": 0.0 },
+            "nu": { "type": "number", "exclusiveMinimum": -1.0, "exclusiveMaximum": 0.5 },
+            "cte_1_K": { "type": "number", "minimum": 0.0 }
+          }
+        },
+        "fiber": {
+          "type": ["object", "null"],
+          "properties": {
+            "E1_Pa": { "type": "number", "exclusiveMinimum": 0.0 },
+            "E2_Pa": { "type": "number", "exclusiveMinimum": 0.0 },
+            "nu12": { "type": "number", "exclusiveMinimum": -1.0, "exclusiveMaximum": 0.5 },
+            "cte1_1_K": { "type": "number" },
+            "cte2_1_K": { "type": "number" }
+          }
+        },
+        "viscoelastic_prony": {
+          "type": ["object", "null"],
+          "properties": {
+            "T_ref_K": { "type": "number", "exclusiveMinimum": 0.0 },
+            "C1": { "type": "number" },
+            "C2": { "type": "number", "exclusiveMinimum": 0.0 },
+            "branches": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["g_i", "tau_i_s"],
+                "properties": {
+                  "g_i": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+                  "tau_i_s": { "type": "number", "exclusiveMinimum": 0.0 }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "kinetics": {
+      "type": "object",
+      "properties": {
+        "crystallization": {
+          "type": ["object", "null"],
+          "properties": {
+            "model": { "type": "string" },
+            "chi_inf": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+            "delta_Hf_J_kg": { "type": "number", "minimum": 0.0 }
+          }
+        },
+        "cure": {
+          "type": ["object", "null"],
+          "properties": {
+            "model": { "type": "string" },
+            "A1_1_s": { "type": "number", "minimum": 0.0 },
+            "E1_J_mol": { "type": "number", "minimum": 0.0 },
+            "A2_1_s": { "type": "number", "minimum": 0.0 },
+            "E2_J_mol": { "type": "number", "minimum": 0.0 },
+            "m": { "type": "number", "minimum": 0.0 },
+            "n": { "type": "number", "minimum": 0.0 },
+            "H_tot_J_kg": { "type": "number", "minimum": 0.0 },
+            "cure_shrinkage": { "type": "number", "minimum": 0.0, "maximum": 0.2 }
+          }
+        }
+      }
+    },
+    "processing_window": {
+      "type": "object",
+      "required": ["melt_temp_K", "mold_temp_K", "eject_temp_K"],
+      "properties": {
+        "melt_temp_K": {
+          "type": "array",
+          "prefixItems": [
+            { "type": "number", "exclusiveMinimum": 0.0 },
+            { "type": "number", "exclusiveMinimum": 0.0 }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "mold_temp_K": {
+          "type": "array",
+          "prefixItems": [
+            { "type": "number", "exclusiveMinimum": 0.0 },
+            { "type": "number", "exclusiveMinimum": 0.0 }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "eject_temp_K": { "type": "number", "exclusiveMinimum": 0.0 }
+      }
+    }
+  }
+}

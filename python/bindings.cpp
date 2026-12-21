@@ -5,15 +5,21 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <openmold/fvm/fields.hpp>
+#include <openmold/fvm/fill_pack_solver.hpp>
 #include <openmold/io/vtk_xdmf_writer.hpp>
 #include <openmold/linalg/amg.hpp>
 #include <openmold/linalg/fvm_diffusion.hpp>
 #include <openmold/linalg/krylov.hpp>
+#include <openmold/materials/opms.hpp>
 #include <openmold/mesh/blm_generators.hpp>
 #include <openmold/mesh/mesh.hpp>
+#include <openmold/process/controller.hpp>
 
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
 
 namespace nb = nanobind;
 using namespace openmold;
@@ -33,10 +39,22 @@ void ensure_kokkos_initialized() {
 
 nb::ndarray<nb::numpy, double, nb::ndim<1>> vec_to_numpy(const std::vector<double>& v) {
   auto* data = new double[v.size()];
-  std::memcpy(data, v.data(), v.size() * sizeof(double));
+  if (!v.empty()) {
+    std::memcpy(data, v.data(), v.size() * sizeof(double));
+  }
   nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<double*>(p); });
   size_t shape[1] = {v.size()};
   return nb::ndarray<nb::numpy, double, nb::ndim<1>>(data, 1, shape, owner);
+}
+
+nb::ndarray<nb::numpy, uint8_t, nb::ndim<1>> vec_u8_to_numpy(const std::vector<uint8_t>& v) {
+  auto* data = new uint8_t[v.size()];
+  if (!v.empty()) {
+    std::memcpy(data, v.data(), v.size() * sizeof(uint8_t));
+  }
+  nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<uint8_t*>(p); });
+  size_t shape[1] = {v.size()};
+  return nb::ndarray<nb::numpy, uint8_t, nb::ndim<1>>(data, 1, shape, owner);
 }
 
 }  // namespace
@@ -44,10 +62,30 @@ nb::ndarray<nb::numpy, double, nb::ndim<1>> vec_to_numpy(const std::vector<doubl
 NB_MODULE(_openmold_core, m) {
   ensure_kokkos_initialized();
 
-  m.doc() = "OpenMold Phase 0 Kokkos C++20 core (HybridMesh, AnisotropicAMG, Krylov, VTU/XDMF)";
+  m.doc() =
+      "OpenMold Kokkos C++20 core (HybridMesh, AnisotropicAMG, OPMS Materials, ProcessController, "
+      "3D FVM FillPackSolver, VTU/XDMF)";
 
   m.def("kokkos_backend", []() -> std::string { return ExecSpace::name(); });
 
+  // =========================================================================
+  // Common Types
+  // =========================================================================
+  nb::class_<Vec3>(m, "Vec3")
+      .def(nb::init<>())
+      .def(nb::init<Real, Real, Real>(), nb::arg("x"), nb::arg("y"), nb::arg("z"))
+      .def_rw("x", &Vec3::x)
+      .def_rw("y", &Vec3::y)
+      .def_rw("z", &Vec3::z)
+      .def("__repr__", [](const Vec3& v) {
+        std::ostringstream oss;
+        oss << "Vec3(" << v.x << ", " << v.y << ", " << v.z << ")";
+        return oss.str();
+      });
+
+  // =========================================================================
+  // Mesh (Phase 0)
+  // =========================================================================
   nb::class_<mesh::HybridMesh>(m, "HybridMesh")
       .def("num_nodes", &mesh::HybridMesh::num_nodes)
       .def("num_cells", &mesh::HybridMesh::num_cells)
@@ -122,14 +160,25 @@ NB_MODULE(_openmold_core, m) {
       nb::arg("thickness"),
       nb::arg("growth_ratio") = 1.25);
 
+  // =========================================================================
+  // Linear Algebra (Phase 0 + Linalg Upgrade)
+  // =========================================================================
+  nb::enum_<linalg::CycleType>(m, "CycleType")
+      .value("VCycle", linalg::CycleType::VCycle)
+      .value("KCycle", linalg::CycleType::KCycle);
+
   nb::class_<linalg::AMGOptions>(m, "AMGOptions")
       .def(nb::init<>())
       .def_rw("strength_threshold", &linalg::AMGOptions::strength_threshold)
       .def_rw("double_pairwise", &linalg::AMGOptions::double_pairwise)
       .def_rw("smooth_prolongation", &linalg::AMGOptions::smooth_prolongation)
+      .def_rw("prolong_omega", &linalg::AMGOptions::prolong_omega)
       .def_rw("smoother_degree", &linalg::AMGOptions::smoother_degree)
       .def_rw("max_levels", &linalg::AMGOptions::max_levels)
-      .def_rw("max_coarse_size", &linalg::AMGOptions::max_coarse_size);
+      .def_rw("max_coarse_size", &linalg::AMGOptions::max_coarse_size)
+      .def_rw("cycle_type", &linalg::AMGOptions::cycle_type)
+      .def_rw("use_lottes_chebyshev", &linalg::AMGOptions::use_lottes_chebyshev)
+      .def_rw("kcycle_tol", &linalg::AMGOptions::kcycle_tol);
 
   nb::class_<linalg::SolverOptions>(m, "SolverOptions")
       .def(nb::init<>())
@@ -192,6 +241,9 @@ NB_MODULE(_openmold_core, m) {
       nb::arg("amg_opts") = linalg::AMGOptions{},
       nb::arg("solver_opts") = linalg::SolverOptions{});
 
+  // =========================================================================
+  // I/O (Phase 0)
+  // =========================================================================
   m.def(
       "write_vtu",
       [](const std::string& path,
@@ -231,4 +283,412 @@ NB_MODULE(_openmold_core, m) {
       nb::arg("mesh"),
       nb::arg("fields") =
           std::vector<std::pair<std::string, nb::ndarray<const double, nb::ndim<1>>>>{});
+
+  // =========================================================================
+  // Materials & OPMS v1 Runtime (Phase 1)
+  // =========================================================================
+  nb::class_<materials::CrossWLFParams>(m, "CrossWLFParams")
+      .def(nb::init<>())
+      .def_rw("n", &materials::CrossWLFParams::n)
+      .def_rw("tau_star", &materials::CrossWLFParams::tau_star)
+      .def_rw("D1", &materials::CrossWLFParams::D1)
+      .def_rw("D2", &materials::CrossWLFParams::D2)
+      .def_rw("D3", &materials::CrossWLFParams::D3)
+      .def_rw("A1", &materials::CrossWLFParams::A1)
+      .def_rw("A2_tilde", &materials::CrossWLFParams::A2_tilde)
+      .def_rw("T_no_flow", &materials::CrossWLFParams::T_no_flow)
+      .def_rw("eta_max", &materials::CrossWLFParams::eta_max);
+
+  nb::class_<materials::CastroMacoskoParams>(m, "CastroMacoskoParams")
+      .def(nb::init<>())
+      .def_rw("n", &materials::CastroMacoskoParams::n)
+      .def_rw("tau_star", &materials::CastroMacoskoParams::tau_star)
+      .def_rw("B", &materials::CastroMacoskoParams::B)
+      .def_rw("Tb", &materials::CastroMacoskoParams::Tb)
+      .def_rw("alpha_g", &materials::CastroMacoskoParams::alpha_g)
+      .def_rw("C1", &materials::CastroMacoskoParams::C1)
+      .def_rw("C2", &materials::CastroMacoskoParams::C2)
+      .def_rw("eta_max", &materials::CastroMacoskoParams::eta_max);
+
+  nb::class_<materials::Tait2DomainParams>(m, "Tait2DomainParams")
+      .def(nb::init<>())
+      .def_rw("b5", &materials::Tait2DomainParams::b5)
+      .def_rw("b6", &materials::Tait2DomainParams::b6)
+      .def_rw("b1m", &materials::Tait2DomainParams::b1m)
+      .def_rw("b2m", &materials::Tait2DomainParams::b2m)
+      .def_rw("b3m", &materials::Tait2DomainParams::b3m)
+      .def_rw("b4m", &materials::Tait2DomainParams::b4m)
+      .def_rw("b1s", &materials::Tait2DomainParams::b1s)
+      .def_rw("b2s", &materials::Tait2DomainParams::b2s)
+      .def_rw("b3s", &materials::Tait2DomainParams::b3s)
+      .def_rw("b4s", &materials::Tait2DomainParams::b4s)
+      .def_rw("b7", &materials::Tait2DomainParams::b7)
+      .def_rw("b8", &materials::Tait2DomainParams::b8)
+      .def_rw("b9", &materials::Tait2DomainParams::b9);
+
+  nb::class_<materials::PolymerMaterial>(m, "PolymerMaterial")
+      .def(nb::init<>())
+      .def_rw("cross_wlf", &materials::PolymerMaterial::cross_wlf)
+      .def_rw("castro_macosko", &materials::PolymerMaterial::castro_macosko)
+      .def_rw("tait", &materials::PolymerMaterial::tait)
+      .def_rw("T_melt_ref", &materials::PolymerMaterial::T_melt_ref)
+      .def_rw("T_mold_ref", &materials::PolymerMaterial::T_mold_ref)
+      .def_rw("T_eject", &materials::PolymerMaterial::T_eject)
+      .def_rw("use_power_law", &materials::PolymerMaterial::use_power_law)
+      .def_rw("pl_K", &materials::PolymerMaterial::pl_K)
+      .def_rw("pl_n", &materials::PolymerMaterial::pl_n)
+      .def_rw("use_castro_macosko", &materials::PolymerMaterial::use_castro_macosko)
+      .def(
+          "viscosity",
+          &materials::PolymerMaterial::viscosity,
+          nb::arg("shear_rate"),
+          nb::arg("T"),
+          nb::arg("p"),
+          nb::arg("cure_alpha") = 0.0)
+      .def(
+          "specific_volume",
+          &materials::PolymerMaterial::specific_volume,
+          nb::arg("T"),
+          nb::arg("p"))
+      .def("density", &materials::PolymerMaterial::density, nb::arg("T"), nb::arg("p"))
+      .def(
+          "compressibility_drho_dp",
+          &materials::PolymerMaterial::compressibility_drho_dp,
+          nb::arg("T"),
+          nb::arg("p"))
+      .def(
+          "thermal_expansion_beta",
+          &materials::PolymerMaterial::thermal_expansion_beta,
+          nb::arg("T"),
+          nb::arg("p"))
+      .def("cp", &materials::PolymerMaterial::cp, nb::arg("T"))
+      .def(
+          "thermal_conductivity",
+          &materials::PolymerMaterial::thermal_conductivity,
+          nb::arg("T"));
+
+  m.def("load_opms_json", &materials::load_opms_json, nb::arg("filepath"));
+  m.def("make_generic_abs", &materials::make_generic_abs);
+  m.def("make_generic_pp", &materials::make_generic_pp);
+  m.def(
+      "make_power_law_fluid",
+      &materials::make_power_law_fluid,
+      nb::arg("K"),
+      nb::arg("n"),
+      nb::arg("rho"),
+      nb::arg("cp_val"),
+      nb::arg("k_val"));
+
+  // =========================================================================
+  // Process Controller (Phase 1)
+  // =========================================================================
+  nb::enum_<process::MachineStage>(m, "MachineStage")
+      .value("Filling", process::MachineStage::Filling)
+      .value("Packing", process::MachineStage::Packing)
+      .value("Cooling", process::MachineStage::Cooling)
+      .value("Complete", process::MachineStage::Complete);
+
+  nb::enum_<process::VPSwitchReason>(m, "VPSwitchReason")
+      .value("None_", process::VPSwitchReason::None)
+      .value("VolumeFraction", process::VPSwitchReason::VolumeFraction)
+      .value("MaxInjectionPressure", process::VPSwitchReason::MaxInjectionPressure)
+      .value("CavityPressureSensor", process::VPSwitchReason::CavityPressureSensor)
+      .value("MaxFillTime", process::VPSwitchReason::MaxFillTime);
+
+  nb::enum_<process::ValveTrigger>(m, "ValveTrigger")
+      .value("AlwaysOpen", process::ValveTrigger::AlwaysOpen)
+      .value("Time", process::ValveTrigger::Time)
+      .value("MeltFrontSensor", process::ValveTrigger::MeltFrontSensor)
+      .value("CavityPressure", process::ValveTrigger::CavityPressure);
+
+  nb::class_<process::ProfilePoint>(m, "ProfilePoint")
+      .def(nb::init<>())
+      .def(nb::init<Real, Real>(), nb::arg("x"), nb::arg("value"))
+      .def_rw("x", &process::ProfilePoint::x)
+      .def_rw("value", &process::ProfilePoint::value);
+
+  nb::class_<process::PiecewiseProfile>(m, "PiecewiseProfile")
+      .def(nb::init<>())
+      .def(
+          "__init__",
+          [](process::PiecewiseProfile* self, const std::vector<std::pair<Real, Real>>& pts) {
+            new (self) process::PiecewiseProfile();
+            self->points.reserve(pts.size());
+            for (const auto& [x, val] : pts) {
+              self->points.push_back(process::ProfilePoint{x, val});
+            }
+          },
+          nb::arg("points"))
+      .def_rw("points", &process::PiecewiseProfile::points)
+      .def("eval", &process::PiecewiseProfile::eval, nb::arg("x"));
+
+  nb::class_<process::ValveGateSpec>(m, "ValveGateSpec")
+      .def(nb::init<>())
+      .def_rw("patch_name", &process::ValveGateSpec::patch_name)
+      .def_rw("patch_id", &process::ValveGateSpec::patch_id)
+      .def_rw("trigger", &process::ValveGateSpec::trigger)
+      .def_rw("open_threshold", &process::ValveGateSpec::open_threshold)
+      .def_rw("close_time", &process::ValveGateSpec::close_time)
+      .def_rw("sensor_cell", &process::ValveGateSpec::sensor_cell)
+      .def_rw("is_open", &process::ValveGateSpec::is_open);
+
+  nb::class_<process::VPSwitchoverSpec>(m, "VPSwitchoverSpec")
+      .def(nb::init<>())
+      .def_rw("volume_fraction", &process::VPSwitchoverSpec::volume_fraction)
+      .def_rw("max_inj_pressure", &process::VPSwitchoverSpec::max_inj_pressure)
+      .def_rw("cavity_sensor_pressure", &process::VPSwitchoverSpec::cavity_sensor_pressure)
+      .def_rw("cavity_sensor_cell", &process::VPSwitchoverSpec::cavity_sensor_cell)
+      .def_rw("max_fill_time", &process::VPSwitchoverSpec::max_fill_time);
+
+  nb::class_<process::MachineLimits>(m, "MachineLimits")
+      .def(nb::init<>())
+      .def_rw("max_injection_pressure", &process::MachineLimits::max_injection_pressure)
+      .def_rw("max_clamp_force", &process::MachineLimits::max_clamp_force);
+
+  nb::class_<process::ProcessRecipe>(m, "ProcessRecipe")
+      .def(nb::init<>())
+      .def_rw("velocity_profile", &process::ProcessRecipe::velocity_profile)
+      .def_rw("packing_pressure_profile", &process::ProcessRecipe::packing_pressure_profile)
+      .def_rw("vp_switchover", &process::ProcessRecipe::vp_switchover)
+      .def_rw("limits", &process::ProcessRecipe::limits)
+      .def_rw("valve_gates", &process::ProcessRecipe::valve_gates)
+      .def_rw("melt_temp_K", &process::ProcessRecipe::melt_temp_K)
+      .def_rw("mold_wall_temp_K", &process::ProcessRecipe::mold_wall_temp_K)
+      .def_rw("packing_duration", &process::ProcessRecipe::packing_duration)
+      .def_rw("cooling_duration", &process::ProcessRecipe::cooling_duration)
+      .def_rw("target_fill_time", &process::ProcessRecipe::target_fill_time);
+
+  nb::class_<process::GateCommand>(m, "GateCommand")
+      .def(nb::init<>())
+      .def_ro("patch_id", &process::GateCommand::patch_id)
+      .def_ro("is_open", &process::GateCommand::is_open)
+      .def_ro("pressure_controlled", &process::GateCommand::pressure_controlled)
+      .def_ro("target_velocity", &process::GateCommand::target_velocity)
+      .def_ro("target_pressure", &process::GateCommand::target_pressure);
+
+  nb::class_<process::TelemetrySnapshot>(m, "TelemetrySnapshot")
+      .def_ro("time", &process::TelemetrySnapshot::time)
+      .def_ro("stage", &process::TelemetrySnapshot::stage)
+      .def_ro("fill_fraction", &process::TelemetrySnapshot::fill_fraction)
+      .def_ro("inj_pressure", &process::TelemetrySnapshot::inj_pressure)
+      .def_ro("clamp_force", &process::TelemetrySnapshot::clamp_force)
+      .def_ro("flow_rate", &process::TelemetrySnapshot::flow_rate)
+      .def_ro("max_temp", &process::TelemetrySnapshot::max_temp)
+      .def_ro("frozen_fraction", &process::TelemetrySnapshot::frozen_fraction)
+      .def_ro("pressure_limited", &process::TelemetrySnapshot::pressure_limited)
+      .def_ro("clamp_limit_exceeded", &process::TelemetrySnapshot::clamp_limit_exceeded);
+
+  nb::class_<process::ProcessController>(m, "ProcessController")
+      .def(nb::init<process::ProcessRecipe>(), nb::arg("recipe"))
+      .def(
+          "step",
+          &process::ProcessController::step,
+          nb::arg("time"),
+          nb::arg("fill_fraction"),
+          nb::arg("current_inj_pressure"),
+          nb::arg("clamp_force"),
+          nb::arg("flow_rate"),
+          nb::arg("max_temp"),
+          nb::arg("frozen_fraction"),
+          nb::arg("gate_sensor_phi") = std::vector<Real>{},
+          nb::arg("gate_sensor_p") = std::vector<Real>{},
+          nb::arg("vp_sensor_p") = 0.0)
+      .def("stage", &process::ProcessController::stage)
+      .def("vp_reason", &process::ProcessController::vp_reason)
+      .def("vp_switch_time", &process::ProcessController::vp_switch_time)
+      .def(
+          "recipe",
+          &process::ProcessController::recipe,
+          nb::rv_policy::reference_internal)
+      .def(
+          "telemetry",
+          &process::ProcessController::telemetry,
+          nb::rv_policy::reference_internal)
+      .def(
+          "write_telemetry_csv",
+          &process::ProcessController::write_telemetry_csv,
+          nb::arg("path"));
+
+  // =========================================================================
+  // 3D FVM Fill & Pack Solver (Phase 1)
+  // =========================================================================
+  nb::enum_<fvm::PatchBCType>(m, "PatchBCType")
+      .value("Wall", fvm::PatchBCType::Wall)
+      .value("Inlet", fvm::PatchBCType::Inlet)
+      .value("Outlet", fvm::PatchBCType::Outlet)
+      .value("Symmetry", fvm::PatchBCType::Symmetry)
+      .value("Vent", fvm::PatchBCType::Vent);
+
+  nb::class_<fvm::PatchBC>(m, "PatchBC")
+      .def(nb::init<>())
+      .def_rw("type", &fvm::PatchBC::type)
+      .def_rw("fixed_pressure", &fvm::PatchBC::fixed_pressure)
+      .def_rw("pressure", &fvm::PatchBC::pressure)
+      .def_rw("velocity", &fvm::PatchBC::velocity)
+      .def_rw("fixed_temp", &fvm::PatchBC::fixed_temp)
+      .def_rw("temperature", &fvm::PatchBC::temperature)
+      .def_rw("h_conv", &fvm::PatchBC::h_conv)
+      .def_rw("phi_inlet", &fvm::PatchBC::phi_inlet);
+
+  nb::class_<fvm::FillPackConfig>(m, "FillPackConfig")
+      .def(nb::init<>())
+      .def_rw("dt_init", &fvm::FillPackConfig::dt_init)
+      .def_rw("dt_min", &fvm::FillPackConfig::dt_min)
+      .def_rw("dt_max", &fvm::FillPackConfig::dt_max)
+      .def_rw("cfl_max", &fvm::FillPackConfig::cfl_max)
+      .def_rw("max_steps", &fvm::FillPackConfig::max_steps)
+      .def_rw("end_time", &fvm::FillPackConfig::end_time)
+      .def_rw("max_pimple_iters", &fvm::FillPackConfig::max_pimple_iters)
+      .def_rw("non_ortho_correctors", &fvm::FillPackConfig::non_ortho_correctors)
+      .def_rw("alpha_u", &fvm::FillPackConfig::alpha_u)
+      .def_rw("alpha_p", &fvm::FillPackConfig::alpha_p)
+      .def_rw("alpha_T", &fvm::FillPackConfig::alpha_T)
+      .def_rw("alpha_eta", &fvm::FillPackConfig::alpha_eta)
+      .def_rw("pimple_tol", &fvm::FillPackConfig::pimple_tol)
+      .def_rw("mom_rel_tol", &fvm::FillPackConfig::mom_rel_tol)
+      .def_rw("press_rel_tol", &fvm::FillPackConfig::press_rel_tol)
+      .def_rw("energy_rel_tol", &fvm::FillPackConfig::energy_rel_tol)
+      .def_rw("max_lin_iters", &fvm::FillPackConfig::max_lin_iters)
+      .def_rw("use_mixed_precision_amg", &fvm::FillPackConfig::use_mixed_precision_amg)
+      .def_rw("rho_air", &fvm::FillPackConfig::rho_air)
+      .def_rw("eta_air", &fvm::FillPackConfig::eta_air)
+      .def_rw("max_visc_ratio", &fvm::FillPackConfig::max_visc_ratio)
+      .def_rw("p_ambient", &fvm::FillPackConfig::p_ambient)
+      .def_rw("vof_c_alpha", &fvm::FillPackConfig::vof_c_alpha)
+      .def_rw("vof_subcycles", &fvm::FillPackConfig::vof_subcycles)
+      .def_rw("solve_energy", &fvm::FillPackConfig::solve_energy)
+      .def_rw("include_viscous_heating", &fvm::FillPackConfig::include_viscous_heating)
+      .def_rw("include_compression_heating", &fvm::FillPackConfig::include_compression_heating)
+      .def_rw("compressible_packing", &fvm::FillPackConfig::compressible_packing)
+      .def_rw("track_frozen_layer", &fvm::FillPackConfig::track_frozen_layer)
+      .def_rw("detect_weld_lines", &fvm::FillPackConfig::detect_weld_lines)
+      .def_rw("detect_air_traps", &fvm::FillPackConfig::detect_air_traps)
+      .def_rw("gravity", &fvm::FillPackConfig::gravity)
+      .def_rw("clamp_direction", &fvm::FillPackConfig::clamp_direction)
+      .def_rw("T_init", &fvm::FillPackConfig::T_init)
+      .def_rw("p_init", &fvm::FillPackConfig::p_init)
+      .def_rw("phi_init", &fvm::FillPackConfig::phi_init);
+
+  nb::class_<fvm::SteadySlitOptions>(m, "SteadySlitOptions")
+      .def(nb::init<>())
+      .def_rw("max_outer_iters", &fvm::SteadySlitOptions::max_outer_iters)
+      .def_rw("tol", &fvm::SteadySlitOptions::tol)
+      .def_rw("T_init", &fvm::SteadySlitOptions::T_init)
+      .def_rw("p_init", &fvm::SteadySlitOptions::p_init)
+      .def_rw("solve_energy", &fvm::SteadySlitOptions::solve_energy)
+      .def_rw("include_viscous_heating", &fvm::SteadySlitOptions::include_viscous_heating)
+      .def_rw("include_thermal_convection", &fvm::SteadySlitOptions::include_thermal_convection)
+      .def_rw("include_momentum_convection", &fvm::SteadySlitOptions::include_momentum_convection);
+
+  nb::class_<fvm::TaitPackingOptions>(m, "TaitPackingOptions")
+      .def(nb::init<>())
+      .def_rw("T_init", &fvm::TaitPackingOptions::T_init)
+      .def_rw("p_init", &fvm::TaitPackingOptions::p_init)
+      .def_rw("T_ambient", &fvm::TaitPackingOptions::T_ambient)
+      .def_rw("p_ambient", &fvm::TaitPackingOptions::p_ambient)
+      .def_rw("total_time", &fvm::TaitPackingOptions::total_time)
+      .def_rw("dt", &fvm::TaitPackingOptions::dt)
+      .def_rw("solve_energy", &fvm::TaitPackingOptions::solve_energy)
+      .def_rw("include_compression_heating", &fvm::TaitPackingOptions::include_compression_heating)
+      .def_rw("clamp_min_pressure", &fvm::TaitPackingOptions::clamp_min_pressure)
+      .def_rw("gate_pressure_profile", &fvm::TaitPackingOptions::gate_pressure_profile);
+
+  nb::class_<fvm::FillPackResult>(m, "FillPackResult")
+      .def_ro("converged", &fvm::FillPackResult::converged)
+      .def_ro("steps_taken", &fvm::FillPackResult::steps_taken)
+      .def_ro("final_time", &fvm::FillPackResult::final_time)
+      .def_ro("fill_fraction", &fvm::FillPackResult::fill_fraction)
+      .def_ro("max_pressure", &fvm::FillPackResult::max_pressure)
+      .def_ro("avg_pressure", &fvm::FillPackResult::avg_pressure)
+      .def_ro("max_temperature", &fvm::FillPackResult::max_temperature)
+      .def_ro("min_temperature", &fvm::FillPackResult::min_temperature)
+      .def_ro("max_velocity", &fvm::FillPackResult::max_velocity)
+      .def_ro("max_shear_rate", &fvm::FillPackResult::max_shear_rate)
+      .def_ro("clamp_force", &fvm::FillPackResult::clamp_force)
+      .def_ro("mass_in_cavity", &fvm::FillPackResult::mass_in_cavity)
+      .def_ro("initial_mass_in_cavity", &fvm::FillPackResult::initial_mass_in_cavity)
+      .def_ro("cumulative_mass_inflow", &fvm::FillPackResult::cumulative_mass_inflow)
+      .def_ro("mass_conservation_rel_error", &fvm::FillPackResult::mass_conservation_rel_error)
+      .def_ro("min_phi", &fvm::FillPackResult::min_phi)
+      .def_ro("max_phi", &fvm::FillPackResult::max_phi)
+      .def_ro("volumetric_shrinkage", &fvm::FillPackResult::volumetric_shrinkage)
+      .def_ro("frozen_fraction", &fvm::FillPackResult::frozen_fraction)
+      .def_ro("num_weld_cells", &fvm::FillPackResult::num_weld_cells)
+      .def_ro("num_air_trap_cells", &fvm::FillPackResult::num_air_trap_cells);
+
+  nb::class_<fvm::FVMState>(m, "FVMState")
+      .def_ro("num_cells", &fvm::FVMState::num_cells)
+      .def_ro("num_faces", &fvm::FVMState::num_faces)
+      .def("ux", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_ux()); })
+      .def("uy", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_uy()); })
+      .def("uz", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_uz()); })
+      .def("p", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_p()); })
+      .def("T", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_T()); })
+      .def("rho", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_rho()); })
+      .def("eta", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_eta()); })
+      .def("phi", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_phi()); })
+      .def("gamma_dot", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_gamma_dot()); })
+      .def("fill_time", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_fill_time()); })
+      .def("frozen", [](const fvm::FVMState& s) { return vec_u8_to_numpy(s.host_frozen()); })
+      .def("weld_angle", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_weld_angle()); })
+      .def(
+          "air_trap_flag",
+          [](const fvm::FVMState& s) { return vec_u8_to_numpy(s.host_air_trap_flag()); })
+      .def("mdot_f", [](const fvm::FVMState& s) { return vec_to_numpy(s.host_mdot_f()); });
+
+  nb::class_<fvm::FillPackSolver>(m, "FillPackSolver")
+      .def(
+          nb::init<const mesh::HybridMesh&, const materials::PolymerMaterial&, const fvm::FillPackConfig&>(),
+          nb::arg("mesh"),
+          nb::arg("material"),
+          nb::arg("config") = fvm::FillPackConfig{},
+          nb::keep_alive<1, 2>())
+      .def(
+          "set_patch_bc",
+          nb::overload_cast<const std::string&, const fvm::PatchBC&>(&fvm::FillPackSolver::set_patch_bc),
+          nb::arg("patch_name"),
+          nb::arg("bc"))
+      .def(
+          "set_patch_bc",
+          nb::overload_cast<int32_t, const fvm::PatchBC&>(&fvm::FillPackSolver::set_patch_bc),
+          nb::arg("patch_id"),
+          nb::arg("bc"))
+      .def(
+          "patch_bc",
+          &fvm::FillPackSolver::patch_bc,
+          nb::arg("patch_id"),
+          nb::rv_policy::reference_internal)
+      .def(
+          "state",
+          nb::overload_cast<>(&fvm::FillPackSolver::state, nb::const_),
+          nb::rv_policy::reference_internal)
+      .def(
+          "config",
+          nb::overload_cast<>(&fvm::FillPackSolver::config),
+          nb::rv_policy::reference_internal)
+      .def(
+          "solve_steady_slit_flow",
+          &fvm::FillPackSolver::solve_steady_slit_flow,
+          nb::arg("opts") = fvm::SteadySlitOptions{})
+      .def(
+          "solve_transient_conduction_solidification",
+          &fvm::FillPackSolver::solve_transient_conduction_solidification,
+          nb::arg("T_init"),
+          nb::arg("T_wall"),
+          nb::arg("total_time"),
+          nb::arg("dt"),
+          nb::arg("h_conv") = 0.0)
+      .def(
+          "solve_tait_cavity_packing",
+          &fvm::FillPackSolver::solve_tait_cavity_packing,
+          nb::arg("opts") = fvm::TaitPackingOptions{})
+      .def(
+          "run_fill_pack",
+          &fvm::FillPackSolver::run_fill_pack,
+          nb::arg("controller"))
+      .def("compute_fill_fraction", &fvm::FillPackSolver::compute_fill_fraction)
+      .def("compute_polymer_mass", &fvm::FillPackSolver::compute_polymer_mass)
+      .def("compute_clamp_force", &fvm::FillPackSolver::compute_clamp_force)
+      .def("compute_frozen_fraction", &fvm::FillPackSolver::compute_frozen_fraction)
+      .def("detect_air_traps", &fvm::FillPackSolver::detect_air_traps);
 }
