@@ -5,6 +5,8 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <openmold/cad/surface_mesh.hpp>
+#include <openmold/cad/usd_brep_adapter.hpp>
 #include <openmold/fvm/fields.hpp>
 #include <openmold/fvm/fill_pack_solver.hpp>
 #include <openmold/io/vtk_xdmf_writer.hpp>
@@ -14,7 +16,10 @@
 #include <openmold/materials/opms.hpp>
 #include <openmold/mesh/blm_generators.hpp>
 #include <openmold/mesh/mesh.hpp>
+#include <openmold/mesher/blm_mesher.hpp>
+#include <openmold/mesher/external_importers.hpp>
 #include <openmold/process/controller.hpp>
+#include <openmold/runners/runner_solver.hpp>
 
 #include <cstdint>
 #include <cstdlib>
@@ -691,4 +696,303 @@ NB_MODULE(_openmold_core, m) {
       .def("compute_clamp_force", &fvm::FillPackSolver::compute_clamp_force)
       .def("compute_frozen_fraction", &fvm::FillPackSolver::compute_frozen_fraction)
       .def("detect_air_traps", &fvm::FillPackSolver::detect_air_traps);
+
+  // =========================================================================
+  // CAD, Custom BLM Mesher & External Importers (Phase 2)
+  // =========================================================================
+  nb::class_<cad::HealingReport>(m, "HealingReport")
+      .def_ro("initial_vertices", &cad::HealingReport::initial_vertices)
+      .def_ro("final_vertices", &cad::HealingReport::final_vertices)
+      .def_ro("welded_vertices", &cad::HealingReport::welded_vertices)
+      .def_ro("final_triangles", &cad::HealingReport::final_triangles)
+      .def_ro("is_manifold", &cad::HealingReport::is_manifold)
+      .def_ro("is_watertight", &cad::HealingReport::is_watertight)
+      .def_ro("signed_volume", &cad::HealingReport::signed_volume);
+
+  nb::class_<cad::SurfaceMesh>(m, "SurfaceMesh")
+      .def(nb::init<>())
+      .def("num_vertices", &cad::SurfaceMesh::num_vertices)
+      .def("num_triangles", &cad::SurfaceMesh::num_triangles)
+      .def("surface_area", &cad::SurfaceMesh::surface_area)
+      .def("signed_volume", &cad::SurfaceMesh::signed_volume)
+      .def("is_watertight", &cad::SurfaceMesh::is_watertight)
+      .def("heal", &cad::SurfaceMesh::heal, nb::arg("weld_tolerance") = 1e-7)
+      .def("estimate_wall_thickness_triangles", [](const cad::SurfaceMesh& self) {
+        return vec_to_numpy(self.estimate_wall_thickness_triangles());
+      })
+      .def("estimate_wall_thickness_vertices", [](const cad::SurfaceMesh& self) {
+        return vec_to_numpy(self.estimate_wall_thickness_vertices());
+      })
+      .def("write_stl_ascii", &cad::SurfaceMesh::write_stl_ascii, nb::arg("filepath"))
+      .def("write_stl_binary", &cad::SurfaceMesh::write_stl_binary, nb::arg("filepath"))
+      .def_static(
+          "read_stl",
+          &cad::SurfaceMesh::read_stl,
+          nb::arg("filepath"),
+          nb::arg("weld_tolerance") = 1e-9)
+      .def("write_obj", &cad::SurfaceMesh::write_obj, nb::arg("filepath"))
+      .def_static("read_obj", &cad::SurfaceMesh::read_obj, nb::arg("filepath"))
+      .def(
+          "write_usda",
+          &cad::SurfaceMesh::write_usda,
+          nb::arg("filepath"),
+          nb::arg("prim_name") = "Part")
+      .def_static("read_usda", &cad::SurfaceMesh::read_usda, nb::arg("filepath"));
+
+  nb::class_<cad::TessellationParams>(m, "TessellationParams")
+      .def(nb::init<>())
+      .def_rw("max_edge_length", &cad::TessellationParams::max_edge_length)
+      .def_rw("min_edge_length", &cad::TessellationParams::min_edge_length)
+      .def_rw("chord_tolerance", &cad::TessellationParams::chord_tolerance)
+      .def_rw("cylinder_segments", &cad::TessellationParams::cylinder_segments)
+      .def_rw("heal_surface", &cad::TessellationParams::heal_surface);
+
+  nb::class_<cad::BRepBody>(m, "BRepBody")
+      .def_ro("name", &cad::BRepBody::name)
+      .def_ro("source_format", &cad::BRepBody::source_format)
+      .def_ro("is_exact_nurbs", &cad::BRepBody::is_exact_nurbs)
+      .def("valid", &cad::BRepBody::valid);
+
+  nb::class_<cad::UsdBRepAdapter>(m, "UsdBRepAdapter")
+      .def(nb::init<>())
+      .def("kernel_name", &cad::UsdBRepAdapter::kernel_name)
+      .def("has_exact_nurbs", &cad::UsdBRepAdapter::has_exact_nurbs)
+      .def(
+          "make_box",
+          &cad::UsdBRepAdapter::make_box,
+          nb::arg("lx"),
+          nb::arg("ly"),
+          nb::arg("lz"),
+          nb::arg("origin") = Vec3{0.0, 0.0, 0.0},
+          nb::arg("name") = "box")
+      .def(
+          "make_plate",
+          &cad::UsdBRepAdapter::make_plate,
+          nb::arg("lx"),
+          nb::arg("ly"),
+          nb::arg("thickness"),
+          nb::arg("name") = "plate")
+      .def(
+          "make_ribbed_plate",
+          &cad::UsdBRepAdapter::make_ribbed_plate,
+          nb::arg("lx"),
+          nb::arg("ly"),
+          nb::arg("base_thickness"),
+          nb::arg("rib_thickness"),
+          nb::arg("rib_height"),
+          nb::arg("num_ribs") = 1,
+          nb::arg("name") = "ribbed_plate")
+      .def(
+          "make_l_bracket",
+          &cad::UsdBRepAdapter::make_l_bracket,
+          nb::arg("leg1_length"),
+          nb::arg("leg2_length"),
+          nb::arg("width"),
+          nb::arg("thickness"),
+          nb::arg("rib_thickness") = 0.0,
+          nb::arg("rib_height") = 0.0,
+          nb::arg("name") = "l_bracket")
+      .def(
+          "make_cylinder",
+          &cad::UsdBRepAdapter::make_cylinder,
+          nb::arg("radius"),
+          nb::arg("height"),
+          nb::arg("base_center") = Vec3{0.0, 0.0, 0.0},
+          nb::arg("axis") = Vec3{0.0, 0.0, 1.0},
+          nb::arg("name") = "cylinder")
+      .def(
+          "subtract_mold_cavity",
+          &cad::UsdBRepAdapter::subtract_mold_cavity,
+          nb::arg("mold_block"),
+          nb::arg("part_cavity"),
+          nb::arg("name") = "mold_with_cavity")
+      .def(
+          "tessellate",
+          &cad::UsdBRepAdapter::tessellate,
+          nb::arg("body"),
+          nb::arg("params") = cad::TessellationParams{});
+
+  nb::class_<mesher::BLMParams>(m, "BLMParams")
+      .def(nb::init<>())
+      .def_rw("num_layers", &mesher::BLMParams::num_layers)
+      .def_rw("growth_ratio", &mesher::BLMParams::growth_ratio)
+      .def_rw("first_layer_height", &mesher::BLMParams::first_layer_height)
+      .def_rw("target_total_height", &mesher::BLMParams::target_total_height)
+      .def_rw("max_thickness_ratio", &mesher::BLMParams::max_thickness_ratio);
+
+  nb::class_<mesher::BLMReport>(m, "BLMReport")
+      .def_ro("num_prism_cells", &mesher::BLMReport::num_prism_cells)
+      .def_ro("num_tet_cells", &mesher::BLMReport::num_tet_cells)
+      .def_ro("num_inverted_elements", &mesher::BLMReport::num_inverted_elements)
+      .def_ro("min_wall_thickness", &mesher::BLMReport::min_wall_thickness)
+      .def_ro("max_wall_thickness", &mesher::BLMReport::max_wall_thickness)
+      .def_ro("total_volume", &mesher::BLMReport::total_volume)
+      .def_ro("divergence_closure_error", &mesher::BLMReport::divergence_closure_error);
+
+  nb::class_<mesher::BLMMesher>(m, "BLMMesher")
+      .def(nb::init<>())
+      .def(
+          "generate",
+          [](const mesher::BLMMesher& self,
+             const cad::SurfaceMesh& surface,
+             const mesher::BLMParams& params) {
+            mesher::BLMReport rep;
+            auto mesh = self.generate(surface, params, &rep);
+            return std::make_pair(std::move(mesh), std::move(rep));
+          },
+          nb::arg("surface"),
+          nb::arg("params") = mesher::BLMParams{});
+
+  m.def(
+      "import_gmsh_msh",
+      [](const std::string& filepath) { return mesher::import_gmsh_msh(filepath, nullptr); },
+      nb::arg("filepath"));
+  m.def(
+      "import_vtu",
+      [](const std::string& filepath) { return mesher::import_vtu(filepath, nullptr); },
+      nb::arg("filepath"));
+
+  // =========================================================================
+  // 1D Radial-Shell Runner Network Solver (Phase 2)
+  // =========================================================================
+  nb::enum_<runners::CrossSectionType>(m, "CrossSectionType")
+      .value("Circular", runners::CrossSectionType::Circular)
+      .value("Trapezoidal", runners::CrossSectionType::Trapezoidal)
+      .value("Annular", runners::CrossSectionType::Annular);
+
+  nb::enum_<runners::RunnerThermalMode>(m, "RunnerThermalMode")
+      .value("ColdRunner", runners::RunnerThermalMode::ColdRunner)
+      .value("HotRunner", runners::RunnerThermalMode::HotRunner);
+
+  nb::enum_<runners::SegmentRole>(m, "SegmentRole")
+      .value("Generic", runners::SegmentRole::Generic)
+      .value("Sprue", runners::SegmentRole::Sprue)
+      .value("PrimaryRunner", runners::SegmentRole::PrimaryRunner)
+      .value("SecondaryRunner", runners::SegmentRole::SecondaryRunner)
+      .value("SubmarineGate", runners::SegmentRole::SubmarineGate)
+      .value("PinGate", runners::SegmentRole::PinGate)
+      .value("HotDrop", runners::SegmentRole::HotDrop);
+
+  nb::enum_<runners::NodeType>(m, "NodeType")
+      .value("Inlet", runners::NodeType::Inlet)
+      .value("Junction", runners::NodeType::Junction)
+      .value("Gate", runners::NodeType::Gate);
+
+  nb::class_<runners::CrossSectionSpec>(m, "CrossSectionSpec")
+      .def(nb::init<>())
+      .def_static(
+          "make_circular",
+          &runners::CrossSectionSpec::make_circular,
+          nb::arg("r"),
+          nb::arg("r_end") = -1.0)
+      .def_static(
+          "make_trapezoidal",
+          &runners::CrossSectionSpec::make_trapezoidal,
+          nb::arg("width_top"),
+          nb::arg("width_bottom"),
+          nb::arg("height"))
+      .def_static(
+          "make_annular",
+          &runners::CrossSectionSpec::make_annular,
+          nb::arg("r_inner"),
+          nb::arg("r_outer"))
+      .def("area", &runners::CrossSectionSpec::area, nb::arg("xi") = 0.5);
+
+  nb::class_<runners::RunnerNetwork>(m, "RunnerNetwork")
+      .def(nb::init<>())
+      .def(
+          "add_node",
+          &runners::RunnerNetwork::add_node,
+          nb::arg("position"),
+          nb::arg("type"),
+          nb::arg("name") = "",
+          nb::arg("patch_id") = -1)
+      .def(
+          "add_segment",
+          nb::overload_cast<
+              Index,
+              Index,
+              const runners::CrossSectionSpec&,
+              runners::RunnerThermalMode,
+              Real,
+              runners::SegmentRole,
+              int,
+              int,
+              const std::string&>(&runners::RunnerNetwork::add_segment),
+          nb::arg("node_start"),
+          nb::arg("node_end"),
+          nb::arg("section"),
+          nb::arg("thermal_mode") = runners::RunnerThermalMode::ColdRunner,
+          nb::arg("wall_temp_K") = 333.15,
+          nb::arg("role") = runners::SegmentRole::Generic,
+          nb::arg("num_axial_cvs") = 8,
+          nb::arg("num_radial_shells") = 12,
+          nb::arg("name") = "")
+      .def("num_nodes", &runners::RunnerNetwork::num_nodes)
+      .def("num_segments", &runners::RunnerNetwork::num_segments)
+      .def("num_gates", &runners::RunnerNetwork::num_gates);
+
+  nb::class_<runners::GateCouplingState>(m, "GateCouplingState")
+      .def(nb::init<>())
+      .def_ro("gate_index", &runners::GateCouplingState::gate_index)
+      .def_ro("gate_pressure", &runners::GateCouplingState::gate_pressure)
+      .def_ro("gate_mass_flux", &runners::GateCouplingState::gate_mass_flux)
+      .def_ro("gate_volume_flux", &runners::GateCouplingState::gate_volume_flux)
+      .def_ro("gate_bulk_temp", &runners::GateCouplingState::gate_bulk_temp)
+      .def_ro("frozen_fraction", &runners::GateCouplingState::frozen_fraction)
+      .def_ro("is_frozen", &runners::GateCouplingState::is_frozen)
+      .def_ro("freeze_time", &runners::GateCouplingState::freeze_time);
+
+  nb::class_<runners::RunnerSolverConfig>(m, "RunnerSolverConfig")
+      .def(nb::init<>())
+      .def_rw("max_network_iters", &runners::RunnerSolverConfig::max_network_iters)
+      .def_rw("max_coupling_iters", &runners::RunnerSolverConfig::max_coupling_iters)
+      .def_rw("flow_rel_tol", &runners::RunnerSolverConfig::flow_rel_tol)
+      .def_rw("temp_abs_tol", &runners::RunnerSolverConfig::temp_abs_tol)
+      .def_rw("gate_freeze_threshold", &runners::RunnerSolverConfig::gate_freeze_threshold)
+      .def_rw("max_inlet_pressure", &runners::RunnerSolverConfig::max_inlet_pressure)
+      .def_rw("enforce_pressure_limit", &runners::RunnerSolverConfig::enforce_pressure_limit)
+      .def_rw("isothermal", &runners::RunnerSolverConfig::isothermal);
+
+  nb::class_<runners::RunnerNetworkResult>(m, "RunnerNetworkResult")
+      .def_ro("time", &runners::RunnerNetworkResult::time)
+      .def_ro("inlet_pressure", &runners::RunnerNetworkResult::inlet_pressure)
+      .def_ro("total_volume_flow_rate", &runners::RunnerNetworkResult::total_volume_flow_rate)
+      .def_ro("total_mass_flow_rate", &runners::RunnerNetworkResult::total_mass_flow_rate)
+      .def_ro("mass_balance_error", &runners::RunnerNetworkResult::mass_balance_error)
+      .def_ro("flow_imbalance_ratio", &runners::RunnerNetworkResult::flow_imbalance_ratio)
+      .def_ro("converged", &runners::RunnerNetworkResult::converged)
+      .def_ro("all_gates_frozen", &runners::RunnerNetworkResult::all_gates_frozen)
+      .def_ro("gates", &runners::RunnerNetworkResult::gates);
+
+  nb::class_<runners::RunnerNetworkSolver>(m, "RunnerNetworkSolver")
+      .def(
+          nb::init<runners::RunnerNetwork, materials::PolymerMaterial, runners::RunnerSolverConfig>(),
+          nb::arg("network"),
+          nb::arg("material"),
+          nb::arg("config") = runners::RunnerSolverConfig{})
+      .def(
+          "set_inlet_flow_rate",
+          &runners::RunnerNetworkSolver::set_inlet_flow_rate,
+          nb::arg("volumetric_flow_rate_m3s"),
+          nb::arg("melt_temp_K"))
+      .def(
+          "set_inlet_pressure",
+          &runners::RunnerNetworkSolver::set_inlet_pressure,
+          nb::arg("inlet_pressure_Pa"),
+          nb::arg("melt_temp_K"))
+      .def(
+          "set_gate_pressure",
+          &runners::RunnerNetworkSolver::set_gate_pressure,
+          nb::arg("gate_idx"),
+          nb::arg("pressure_Pa"))
+      .def(
+          "set_gate_valve_state",
+          &runners::RunnerNetworkSolver::set_gate_valve_state,
+          nb::arg("gate_idx"),
+          nb::arg("open"))
+      .def("solve_isothermal_steady", &runners::RunnerNetworkSolver::solve_isothermal_steady)
+      .def("solve_steady", &runners::RunnerNetworkSolver::solve_steady)
+      .def("step", &runners::RunnerNetworkSolver::step, nb::arg("dt"))
+      .def("gate_states", &runners::RunnerNetworkSolver::gate_states);
 }

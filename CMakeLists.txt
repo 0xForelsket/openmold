@@ -96,6 +96,41 @@ target_link_libraries(openmold_fvm PUBLIC
   openmold_process
 )
 
+add_library(openmold_cad STATIC
+  cad/src/surface_mesh.cpp
+  cad/src/usd_brep_adapter.cpp
+)
+target_include_directories(openmold_cad PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/cad/include
+)
+target_link_libraries(openmold_cad PUBLIC openmold_common)
+
+add_library(openmold_mesher STATIC
+  mesher/src/blm_mesher.cpp
+  mesher/src/external_importers.cpp
+)
+target_include_directories(openmold_mesher PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/mesher/include
+)
+target_link_libraries(openmold_mesher PUBLIC
+  openmold_common
+  openmold_mesh
+  openmold_io
+  openmold_cad
+)
+
+add_library(openmold_runners STATIC
+  core/runners/src/runner_solver.cpp
+)
+target_include_directories(openmold_runners PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/runners/include
+)
+target_link_libraries(openmold_runners PUBLIC
+  openmold_common
+  openmold_mesh
+  openmold_materials
+)
+
 # --- Python SDK (nanobind, BSD-3-Clause) ---
 if(OPENMOLD_ENABLE_PYTHON)
   find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
@@ -117,6 +152,9 @@ if(OPENMOLD_ENABLE_PYTHON)
     openmold_materials
     openmold_process
     openmold_fvm
+    openmold_cad
+    openmold_mesher
+    openmold_runners
   )
   set_target_properties(_openmold_core PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python/openmold"
@@ -181,4 +219,20 @@ if(OPENMOLD_BUILD_TESTS)
     Catch2::Catch2
   )
   catch_discover_tests(openmold_phase1_tests)
+
+  add_executable(openmold_phase2_tests
+    vv/phase2/test_main.cpp
+    vv/phase2/test_cad_blm_mesher.cpp
+    vv/phase2/test_runners.cpp
+  )
+  target_link_libraries(openmold_phase2_tests PRIVATE
+    openmold_mesh
+    openmold_io
+    openmold_materials
+    openmold_cad
+    openmold_mesher
+    openmold_runners
+    Catch2::Catch2
+  )
+  catch_discover_tests(openmold_phase2_tests)
 endif()
