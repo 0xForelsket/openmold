@@ -12,6 +12,7 @@
 #include <openmold/cooling/cht_solver.hpp>
 #include <openmold/cooling/multi_cycle.hpp>
 #include <openmold/cooling/pipe_network.hpp>
+#include <openmold/fem/crims.hpp>
 #include <openmold/fem/elements.hpp>
 #include <openmold/fem/viscoelastic.hpp>
 #include <openmold/fem/warpage_solver.hpp>
@@ -19,8 +20,10 @@
 #include <openmold/fibers/orientation_solver.hpp>
 #include <openmold/fvm/fields.hpp>
 #include <openmold/fvm/fill_pack_solver.hpp>
+#include <openmold/fvm/moldflow_physics.hpp>
 #include <openmold/io/vtk_xdmf_writer.hpp>
 #include <openmold/linalg/amg.hpp>
+#include <openmold/linalg/block_amg.hpp>
 #include <openmold/linalg/fvm_diffusion.hpp>
 #include <openmold/linalg/krylov.hpp>
 #include <openmold/materials/opms.hpp>
@@ -197,6 +200,15 @@ NB_MODULE(_openmold_core, m) {
       .def_rw("cycle_type", &linalg::AMGOptions::cycle_type)
       .def_rw("use_lottes_chebyshev", &linalg::AMGOptions::use_lottes_chebyshev)
       .def_rw("kcycle_tol", &linalg::AMGOptions::kcycle_tol);
+
+  nb::class_<linalg::BlockAMGOptions>(m, "BlockAMGOptions")
+      .def(nb::init<>())
+      .def_rw("strength_threshold", &linalg::BlockAMGOptions::strength_threshold)
+      .def_rw("smoother_degree", &linalg::BlockAMGOptions::smoother_degree)
+      .def_rw("max_levels", &linalg::BlockAMGOptions::max_levels)
+      .def_rw("max_coarse_nodes", &linalg::BlockAMGOptions::max_coarse_nodes)
+      .def_rw("smooth_prolongation", &linalg::BlockAMGOptions::smooth_prolongation)
+      .def_rw("prolong_omega", &linalg::BlockAMGOptions::prolong_omega);
 
   nb::class_<linalg::SolverOptions>(m, "SolverOptions")
       .def(nb::init<>())
@@ -548,6 +560,326 @@ NB_MODULE(_openmold_core, m) {
       .def_rw("h_conv", &fvm::PatchBC::h_conv)
       .def_rw("phi_inlet", &fvm::PatchBC::phi_inlet);
 
+  // Moldflow FVM Parity Physics (Bagley, Wall Slip, Sink Marks, Jetting, Core Shift FSI)
+  nb::enum_<fvm::BagleyModelType>(m, "BagleyModelType")
+      .value("BagleyPowerLaw", fvm::BagleyModelType::BagleyPowerLaw)
+      .value("Cogswell", fvm::BagleyModelType::Cogswell)
+      .value("EnvelopeMax", fvm::BagleyModelType::EnvelopeMax);
+
+  nb::class_<fvm::BagleyJunctionConfig>(m, "BagleyJunctionConfig")
+      .def(nb::init<>())
+      .def_rw("model", &fvm::BagleyJunctionConfig::model)
+      .def_rw("c1", &fvm::BagleyJunctionConfig::c1)
+      .def_rw("c2", &fvm::BagleyJunctionConfig::c2)
+      .def_rw("upstream_diameter", &fvm::BagleyJunctionConfig::upstream_diameter)
+      .def_rw("downstream_diameter", &fvm::BagleyJunctionConfig::downstream_diameter)
+      .def_rw("is_slit", &fvm::BagleyJunctionConfig::is_slit)
+      .def_rw("slit_width", &fvm::BagleyJunctionConfig::slit_width)
+      .def_rw("trouton_ratio", &fvm::BagleyJunctionConfig::trouton_ratio)
+      .def_rw("extensional_viscosity", &fvm::BagleyJunctionConfig::extensional_viscosity)
+      .def_rw("apply_finite_contraction_factor", &fvm::BagleyJunctionConfig::apply_finite_contraction_factor);
+
+  nb::class_<fvm::BagleyJunctionResult>(m, "BagleyJunctionResult")
+      .def_ro("dp_entrance", &fvm::BagleyJunctionResult::dp_entrance)
+      .def_ro("dp_bagley", &fvm::BagleyJunctionResult::dp_bagley)
+      .def_ro("dp_cogswell", &fvm::BagleyJunctionResult::dp_cogswell)
+      .def_ro("dp_shear_entry", &fvm::BagleyJunctionResult::dp_shear_entry)
+      .def_ro("dp_extensional_entry", &fvm::BagleyJunctionResult::dp_extensional_entry)
+      .def_ro("apparent_shear_rate", &fvm::BagleyJunctionResult::apparent_shear_rate)
+      .def_ro("wall_shear_rate", &fvm::BagleyJunctionResult::wall_shear_rate)
+      .def_ro("wall_shear_stress", &fvm::BagleyJunctionResult::wall_shear_stress)
+      .def_ro("shear_viscosity", &fvm::BagleyJunctionResult::shear_viscosity)
+      .def_ro("extensional_viscosity", &fvm::BagleyJunctionResult::extensional_viscosity)
+      .def_ro("local_power_law_index", &fvm::BagleyJunctionResult::local_power_law_index)
+      .def_ro("contraction_ratio", &fvm::BagleyJunctionResult::contraction_ratio)
+      .def_ro("bagley_end_correction", &fvm::BagleyJunctionResult::bagley_end_correction);
+
+  nb::class_<fvm::BagleyJunctionModel>(m, "BagleyJunctionModel")
+      .def(nb::init<fvm::BagleyJunctionConfig>(), nb::arg("config") = fvm::BagleyJunctionConfig{})
+      .def("config", &fvm::BagleyJunctionModel::config, nb::rv_policy::reference_internal)
+      .def("set_config", &fvm::BagleyJunctionModel::set_config, nb::arg("config"))
+      .def(
+          "evaluate_circular",
+          &fvm::BagleyJunctionModel::evaluate_circular,
+          nb::arg("mat"),
+          nb::arg("Q"),
+          nb::arg("D0"),
+          nb::arg("D1"),
+          nb::arg("T"),
+          nb::arg("p"))
+      .def(
+          "evaluate_slit",
+          &fvm::BagleyJunctionModel::evaluate_slit,
+          nb::arg("mat"),
+          nb::arg("Q"),
+          nb::arg("W"),
+          nb::arg("H0"),
+          nb::arg("H1"),
+          nb::arg("T"),
+          nb::arg("p"))
+      .def(
+          "evaluate_gate",
+          &fvm::BagleyJunctionModel::evaluate_gate,
+          nb::arg("mat"),
+          nb::arg("Q"),
+          nb::arg("T"),
+          nb::arg("p"))
+      .def(
+          "upstream_gate_pressure",
+          &fvm::BagleyJunctionModel::upstream_gate_pressure,
+          nb::arg("mat"),
+          nb::arg("Q"),
+          nb::arg("T"),
+          nb::arg("p_cavity_gate"))
+      .def(
+          "cavity_effective_gate_pressure",
+          &fvm::BagleyJunctionModel::cavity_effective_gate_pressure,
+          nb::arg("mat"),
+          nb::arg("Q"),
+          nb::arg("T"),
+          nb::arg("p_upstream"),
+          nb::arg("p_ambient") = 101325.0)
+      .def_static(
+          "eval_bagley_power_law",
+          &fvm::BagleyJunctionModel::eval_bagley_power_law,
+          nb::arg("tau_w"),
+          nb::arg("c1"),
+          nb::arg("c2"),
+          nb::arg("contraction_ratio") = 1e9,
+          nb::arg("apply_finite_factor") = false)
+      .def_static(
+          "eval_cogswell_analytical",
+          &fvm::BagleyJunctionModel::eval_cogswell_analytical,
+          nb::arg("gamma_a"),
+          nb::arg("eta_s"),
+          nb::arg("eta_e"),
+          nb::arg("n"),
+          nb::arg("contraction_ratio") = 1e9);
+
+  nb::class_<fvm::WallSlipConfig>(m, "WallSlipConfig")
+      .def(nb::init<>())
+      .def_rw("beta_s", &fvm::WallSlipConfig::beta_s)
+      .def_rw("tau_c", &fvm::WallSlipConfig::tau_c)
+      .def_rw("m", &fvm::WallSlipConfig::m)
+      .def_rw("max_slip_velocity", &fvm::WallSlipConfig::max_slip_velocity);
+
+  nb::class_<fvm::WallSlipFaceState>(m, "WallSlipFaceState")
+      .def_ro("tau_w", &fvm::WallSlipFaceState::tau_w)
+      .def_ro("u_slip", &fvm::WallSlipFaceState::u_slip)
+      .def_ro("gamma_dot_wall", &fvm::WallSlipFaceState::gamma_dot_wall)
+      .def_ro("slip_length_eff", &fvm::WallSlipFaceState::slip_length_eff)
+      .def_ro("tangential_conductance", &fvm::WallSlipFaceState::tangential_conductance)
+      .def_ro("is_slipping", &fvm::WallSlipFaceState::is_slipping);
+
+  nb::class_<fvm::SlipPoiseuilleReference>(m, "SlipPoiseuilleReference")
+      .def_ro("tau_w", &fvm::SlipPoiseuilleReference::tau_w)
+      .def_ro("u_slip", &fvm::SlipPoiseuilleReference::u_slip)
+      .def_ro("u_max", &fvm::SlipPoiseuilleReference::u_max)
+      .def_ro("u_avg_noslip", &fvm::SlipPoiseuilleReference::u_avg_noslip)
+      .def_ro("u_avg_slip", &fvm::SlipPoiseuilleReference::u_avg_slip)
+      .def_ro("flow_rate_boost_ratio", &fvm::SlipPoiseuilleReference::flow_rate_boost_ratio)
+      .def("z", [](const fvm::SlipPoiseuilleReference& r) { return vec_to_numpy(r.z); })
+      .def("u", [](const fvm::SlipPoiseuilleReference& r) { return vec_to_numpy(r.u); });
+
+  nb::class_<fvm::WallSlipModel>(m, "WallSlipModel")
+      .def(nb::init<fvm::WallSlipConfig>(), nb::arg("config") = fvm::WallSlipConfig{})
+      .def("config", &fvm::WallSlipModel::config, nb::rv_policy::reference_internal)
+      .def("set_config", &fvm::WallSlipModel::set_config, nb::arg("config"))
+      .def("slip_velocity", &fvm::WallSlipModel::slip_velocity, nb::arg("tau_w"))
+      .def(
+          "solve_wall_face",
+          &fvm::WallSlipModel::solve_wall_face,
+          nb::arg("u_tan_mag"),
+          nb::arg("eta_f"),
+          nb::arg("d_wall"),
+          nb::arg("delta_mag"))
+      .def(
+          "analytical_slit_poiseuille",
+          &fvm::WallSlipModel::analytical_slit_poiseuille,
+          nb::arg("H"),
+          nb::arg("G"),
+          nb::arg("K"),
+          nb::arg("n"),
+          nb::arg("num_points") = 101);
+
+  nb::enum_<fvm::SinkFeatureType>(m, "SinkFeatureType")
+      .value("Rib", fvm::SinkFeatureType::Rib)
+      .value("Boss", fvm::SinkFeatureType::Boss);
+
+  nb::class_<fvm::SinkMarkFeature>(m, "SinkMarkFeature")
+      .def(nb::init<>())
+      .def_rw("type", &fvm::SinkMarkFeature::type)
+      .def_rw("wall_thickness", &fvm::SinkMarkFeature::wall_thickness)
+      .def_rw("rib_thickness", &fvm::SinkMarkFeature::rib_thickness)
+      .def_rw("root_fillet_radius", &fvm::SinkMarkFeature::root_fillet_radius)
+      .def_rw("gate_distance", &fvm::SinkMarkFeature::gate_distance)
+      .def_rw("local_pressure_Pa", &fvm::SinkMarkFeature::local_pressure_Pa)
+      .def_rw("core_temperature_K", &fvm::SinkMarkFeature::core_temperature_K)
+      .def_rw("frozen_layer_thickness", &fvm::SinkMarkFeature::frozen_layer_thickness)
+      .def_rw("frozen_layer_fraction", &fvm::SinkMarkFeature::frozen_layer_fraction)
+      .def_rw("apply_gate_distance_loss", &fvm::SinkMarkFeature::apply_gate_distance_loss)
+      .def_rw("pressure_decay_l_over_h", &fvm::SinkMarkFeature::pressure_decay_l_over_h);
+
+  nb::class_<fvm::SinkMarkConfig>(m, "SinkMarkConfig")
+      .def(nb::init<>())
+      .def_rw("T_ambient_K", &fvm::SinkMarkConfig::T_ambient_K)
+      .def_rw("p_ambient_Pa", &fvm::SinkMarkConfig::p_ambient_Pa)
+      .def_rw("skin_stiffness_coeff", &fvm::SinkMarkConfig::skin_stiffness_coeff)
+      .def_rw("default_rib_ratio", &fvm::SinkMarkConfig::default_rib_ratio)
+      .def_rw("default_fillet_ratio", &fvm::SinkMarkConfig::default_fillet_ratio)
+      .def_rw("nominal_wall_thickness", &fvm::SinkMarkConfig::nominal_wall_thickness)
+      .def_rw("features", &fvm::SinkMarkConfig::features);
+
+  nb::class_<fvm::SinkMarkResult>(m, "SinkMarkResult")
+      .def_ro("sink_depth_m", &fvm::SinkMarkResult::sink_depth_m)
+      .def_ro("sink_depth_um", &fvm::SinkMarkResult::sink_depth_um)
+      .def_ro("sink_index_pct", &fvm::SinkMarkResult::sink_index_pct)
+      .def_ro("hot_spot_diameter_m", &fvm::SinkMarkResult::hot_spot_diameter_m)
+      .def_ro("molten_core_diameter_m", &fvm::SinkMarkResult::molten_core_diameter_m)
+      .def_ro("volumetric_shrinkage", &fvm::SinkMarkResult::volumetric_shrinkage)
+      .def_ro("effective_packing_pressure_Pa", &fvm::SinkMarkResult::effective_packing_pressure_Pa)
+      .def_ro("visible_on_glossy_surface", &fvm::SinkMarkResult::visible_on_glossy_surface)
+      .def_ro("severe_defect", &fvm::SinkMarkResult::severe_defect);
+
+  nb::class_<fvm::CavitySinkSummary>(m, "CavitySinkSummary")
+      .def_ro("max_sink_depth_um", &fvm::CavitySinkSummary::max_sink_depth_um)
+      .def_ro("max_sink_index_pct", &fvm::CavitySinkSummary::max_sink_index_pct)
+      .def_ro("mean_sink_depth_um", &fvm::CavitySinkSummary::mean_sink_depth_um)
+      .def_ro("feature_results", &fvm::CavitySinkSummary::feature_results);
+
+  nb::class_<fvm::SinkMarkPredictor>(m, "SinkMarkPredictor")
+      .def(nb::init<fvm::SinkMarkConfig>(), nb::arg("config") = fvm::SinkMarkConfig{})
+      .def("config", &fvm::SinkMarkPredictor::config, nb::rv_policy::reference_internal)
+      .def("set_config", &fvm::SinkMarkPredictor::set_config, nb::arg("config"))
+      .def("predict", &fvm::SinkMarkPredictor::predict, nb::arg("mat"), nb::arg("feature"))
+      .def(
+          "analyze_cavity_state",
+          &fvm::SinkMarkPredictor::analyze_cavity_state,
+          nb::arg("mesh"),
+          nb::arg("state"),
+          nb::arg("mat"));
+
+  nb::enum_<fvm::GateGeometryType>(m, "GateGeometryType")
+      .value("PinGate", fvm::GateGeometryType::PinGate)
+      .value("EdgeGate", fvm::GateGeometryType::EdgeGate)
+      .value("FanGate", fvm::GateGeometryType::FanGate)
+      .value("TabGate", fvm::GateGeometryType::TabGate)
+      .value("SubmarineGate", fvm::GateGeometryType::SubmarineGate);
+
+  nb::enum_<fvm::JettingRiskLevel>(m, "JettingRiskLevel")
+      .value("Low", fvm::JettingRiskLevel::Low)
+      .value("Moderate", fvm::JettingRiskLevel::Moderate)
+      .value("High", fvm::JettingRiskLevel::High)
+      .value("Severe", fvm::JettingRiskLevel::Severe);
+
+  nb::class_<fvm::JettingInput>(m, "JettingInput")
+      .def(nb::init<>())
+      .def_rw("gate_type", &fvm::JettingInput::gate_type)
+      .def_rw("volume_flow_rate", &fvm::JettingInput::volume_flow_rate)
+      .def_rw("gate_diameter", &fvm::JettingInput::gate_diameter)
+      .def_rw("gate_width", &fvm::JettingInput::gate_width)
+      .def_rw("gate_land_length", &fvm::JettingInput::gate_land_length)
+      .def_rw("cavity_thickness", &fvm::JettingInput::cavity_thickness)
+      .def_rw("wall_impingement_distance", &fvm::JettingInput::wall_impingement_distance)
+      .def_rw("melt_temp_K", &fvm::JettingInput::melt_temp_K)
+      .def_rw("pressure_Pa", &fvm::JettingInput::pressure_Pa)
+      .def_rw("relaxation_time_s", &fvm::JettingInput::relaxation_time_s);
+
+  nb::class_<fvm::JettingResult>(m, "JettingResult")
+      .def_ro("gate_velocity", &fvm::JettingResult::gate_velocity)
+      .def_ro("gate_hydraulic_diameter", &fvm::JettingResult::gate_hydraulic_diameter)
+      .def_ro("gate_shear_rate", &fvm::JettingResult::gate_shear_rate)
+      .def_ro("gate_viscosity", &fvm::JettingResult::gate_viscosity)
+      .def_ro("gate_reynolds_number", &fvm::JettingResult::gate_reynolds_number)
+      .def_ro("weissenberg_number", &fvm::JettingResult::weissenberg_number)
+      .def_ro("deborah_number", &fvm::JettingResult::deborah_number)
+      .def_ro("die_swell_ratio", &fvm::JettingResult::die_swell_ratio)
+      .def_ro("clearance_ratio", &fvm::JettingResult::clearance_ratio)
+      .def_ro("impingement_ratio", &fvm::JettingResult::impingement_ratio)
+      .def_ro("momentum_inertia_index", &fvm::JettingResult::momentum_inertia_index)
+      .def_ro("jetting_risk_index", &fvm::JettingResult::jetting_risk_index)
+      .def_ro("risk_level", &fvm::JettingResult::risk_level)
+      .def_ro("is_jetting_prone", &fvm::JettingResult::is_jetting_prone)
+      .def_ro("recommendation", &fvm::JettingResult::recommendation);
+
+  nb::class_<fvm::JettingAnalyzer>(m, "JettingAnalyzer")
+      .def_static("analyze", &fvm::JettingAnalyzer::analyze, nb::arg("mat"), nb::arg("input"));
+
+  nb::enum_<fvm::CoreSupportType>(m, "CoreSupportType")
+      .value("Cantilever", fvm::CoreSupportType::Cantilever)
+      .value("ClampedPinned", fvm::CoreSupportType::ClampedPinned)
+      .value("ClampedClamped", fvm::CoreSupportType::ClampedClamped)
+      .value("PinnedPinned", fvm::CoreSupportType::PinnedPinned);
+
+  nb::enum_<fvm::CoreGateLocation>(m, "CoreGateLocation")
+      .value("TipGated", fvm::CoreGateLocation::TipGated)
+      .value("BaseGated", fvm::CoreGateLocation::BaseGated);
+
+  nb::class_<fvm::CorePinSpec>(m, "CorePinSpec")
+      .def(nb::init<>())
+      .def_rw("length", &fvm::CorePinSpec::length)
+      .def_rw("outer_diameter_base", &fvm::CorePinSpec::outer_diameter_base)
+      .def_rw("outer_diameter_tip", &fvm::CorePinSpec::outer_diameter_tip)
+      .def_rw("inner_diameter", &fvm::CorePinSpec::inner_diameter)
+      .def_rw("youngs_modulus", &fvm::CorePinSpec::youngs_modulus)
+      .def_rw("poissons_ratio", &fvm::CorePinSpec::poissons_ratio)
+      .def_rw("nominal_wall_thickness", &fvm::CorePinSpec::nominal_wall_thickness)
+      .def_rw("support", &fvm::CorePinSpec::support)
+      .def_rw("use_timoshenko_shear", &fvm::CorePinSpec::use_timoshenko_shear)
+      .def_rw("num_elements", &fvm::CorePinSpec::num_elements)
+      .def_rw("base_origin", &fvm::CorePinSpec::base_origin)
+      .def_rw("axis_dir", &fvm::CorePinSpec::axis_dir);
+
+  nb::class_<fvm::CoreShiftFSIConfig>(m, "CoreShiftFSIConfig")
+      .def(nb::init<>())
+      .def_rw("max_fsi_iters", &fvm::CoreShiftFSIConfig::max_fsi_iters)
+      .def_rw("fsi_rel_tol", &fvm::CoreShiftFSIConfig::fsi_rel_tol)
+      .def_rw("initial_relaxation", &fvm::CoreShiftFSIConfig::initial_relaxation)
+      .def_rw("use_aitken_relaxation", &fvm::CoreShiftFSIConfig::use_aitken_relaxation)
+      .def_rw("min_wall_gap_ratio", &fvm::CoreShiftFSIConfig::min_wall_gap_ratio)
+      .def_rw("gate_location", &fvm::CoreShiftFSIConfig::gate_location)
+      .def_rw("inlet_pressure_Pa", &fvm::CoreShiftFSIConfig::inlet_pressure_Pa)
+      .def_rw("outlet_pressure_Pa", &fvm::CoreShiftFSIConfig::outlet_pressure_Pa)
+      .def_rw("power_law_index", &fvm::CoreShiftFSIConfig::power_law_index)
+      .def_rw("initial_eccentricity_x", &fvm::CoreShiftFSIConfig::initial_eccentricity_x)
+      .def_rw("initial_eccentricity_y", &fvm::CoreShiftFSIConfig::initial_eccentricity_y);
+
+  nb::class_<fvm::CoreShiftResult>(m, "CoreShiftResult")
+      .def_ro("converged", &fvm::CoreShiftResult::converged)
+      .def_ro("fsi_iterations", &fvm::CoreShiftResult::fsi_iterations)
+      .def_ro("fsi_residual", &fvm::CoreShiftResult::fsi_residual)
+      .def_ro("max_deflection_m", &fvm::CoreShiftResult::max_deflection_m)
+      .def_ro("tip_deflection_x_m", &fvm::CoreShiftResult::tip_deflection_x_m)
+      .def_ro("tip_deflection_y_m", &fvm::CoreShiftResult::tip_deflection_y_m)
+      .def_ro("tip_deflection_mag_m", &fvm::CoreShiftResult::tip_deflection_mag_m)
+      .def_ro("one_way_tip_deflection_m", &fvm::CoreShiftResult::one_way_tip_deflection_m)
+      .def_ro("fsi_amplification_factor", &fvm::CoreShiftResult::fsi_amplification_factor)
+      .def_ro("max_bending_stress_Pa", &fvm::CoreShiftResult::max_bending_stress_Pa)
+      .def_ro("min_wall_thickness_m", &fvm::CoreShiftResult::min_wall_thickness_m)
+      .def_ro("max_wall_thickness_m", &fvm::CoreShiftResult::max_wall_thickness_m)
+      .def_ro("wall_thickness_variation_pct", &fvm::CoreShiftResult::wall_thickness_variation_pct)
+      .def("s", [](const fvm::CoreShiftResult& r) { return vec_to_numpy(r.s); })
+      .def("delta_x", [](const fvm::CoreShiftResult& r) { return vec_to_numpy(r.delta_x); })
+      .def("delta_y", [](const fvm::CoreShiftResult& r) { return vec_to_numpy(r.delta_y); })
+      .def("wall_plus_x", [](const fvm::CoreShiftResult& r) { return vec_to_numpy(r.wall_plus_x); })
+      .def("wall_minus_x", [](const fvm::CoreShiftResult& r) { return vec_to_numpy(r.wall_minus_x); });
+
+  nb::class_<fvm::CoreShiftSolver>(m, "CoreShiftSolver")
+      .def(nb::init<fvm::CorePinSpec>(), nb::arg("core"))
+      .def("core", &fvm::CoreShiftSolver::core, nb::rv_policy::reference_internal)
+      .def("axial_nodes", &fvm::CoreShiftSolver::axial_nodes)
+      .def(
+          "analytical_uniform_load_max_deflection",
+          &fvm::CoreShiftSolver::analytical_uniform_load_max_deflection,
+          nb::arg("q_uniform"))
+      .def("solve_beam", &fvm::CoreShiftSolver::solve_beam, nb::arg("q_x"), nb::arg("q_y"))
+      .def(
+          "solve_fsi",
+          &fvm::CoreShiftSolver::solve_fsi,
+          nb::arg("fsi_cfg"),
+          nb::arg("base_dp_x") = std::vector<Real>{},
+          nb::arg("base_dp_y") = std::vector<Real>{});
+
   nb::class_<fvm::FillPackConfig>(m, "FillPackConfig")
       .def(nb::init<>())
       .def_rw("dt_init", &fvm::FillPackConfig::dt_init)
@@ -585,7 +917,13 @@ NB_MODULE(_openmold_core, m) {
       .def_rw("clamp_direction", &fvm::FillPackConfig::clamp_direction)
       .def_rw("T_init", &fvm::FillPackConfig::T_init)
       .def_rw("p_init", &fvm::FillPackConfig::p_init)
-      .def_rw("phi_init", &fvm::FillPackConfig::phi_init);
+      .def_rw("phi_init", &fvm::FillPackConfig::phi_init)
+      .def_rw("enable_bagley_loss", &fvm::FillPackConfig::enable_bagley_loss)
+      .def_rw("bagley_config", &fvm::FillPackConfig::bagley_config)
+      .def_rw("enable_wall_slip", &fvm::FillPackConfig::enable_wall_slip)
+      .def_rw("wall_slip_config", &fvm::FillPackConfig::wall_slip_config)
+      .def_rw("enable_sink_mark_prediction", &fvm::FillPackConfig::enable_sink_mark_prediction)
+      .def_rw("sink_mark_config", &fvm::FillPackConfig::sink_mark_config);
 
   nb::class_<fvm::SteadySlitOptions>(m, "SteadySlitOptions")
       .def(nb::init<>())
@@ -632,7 +970,12 @@ NB_MODULE(_openmold_core, m) {
       .def_ro("volumetric_shrinkage", &fvm::FillPackResult::volumetric_shrinkage)
       .def_ro("frozen_fraction", &fvm::FillPackResult::frozen_fraction)
       .def_ro("num_weld_cells", &fvm::FillPackResult::num_weld_cells)
-      .def_ro("num_air_trap_cells", &fvm::FillPackResult::num_air_trap_cells);
+      .def_ro("num_air_trap_cells", &fvm::FillPackResult::num_air_trap_cells)
+      .def_ro("bagley_entrance_pressure_loss", &fvm::FillPackResult::bagley_entrance_pressure_loss)
+      .def_ro("nozzle_pressure_with_bagley", &fvm::FillPackResult::nozzle_pressure_with_bagley)
+      .def_ro("max_wall_slip_velocity", &fvm::FillPackResult::max_wall_slip_velocity)
+      .def_ro("max_sink_mark_depth_um", &fvm::FillPackResult::max_sink_mark_depth_um)
+      .def_ro("max_sink_mark_index_pct", &fvm::FillPackResult::max_sink_mark_index_pct);
 
   nb::class_<fvm::FVMState>(m, "FVMState")
       .def_ro("num_cells", &fvm::FVMState::num_cells)
@@ -1369,19 +1712,34 @@ NB_MODULE(_openmold_core, m) {
       .def_rw("patch_name", &fem::PatchTraction::patch_name)
       .def_rw("traction", &fem::PatchTraction::traction);
 
+  nb::enum_<fem::LinearSolverType>(m, "LinearSolverType")
+      .value("Auto", fem::LinearSolverType::Auto)
+      .value("BlockAMG", fem::LinearSolverType::BlockAMG)
+      .value("AMG_PCG", fem::LinearSolverType::AMG_PCG)
+      .value("DirectLDLT", fem::LinearSolverType::DirectLDLT)
+      .value("SkylineLDLT", fem::LinearSolverType::SkylineLDLT);
+
   nb::class_<fem::WarpageSolverOptions>(m, "WarpageSolverOptions")
       .def(nb::init<>())
+      .def_rw("linear_solver", &fem::WarpageSolverOptions::linear_solver)
+      .def_rw("block_amg_opts", &fem::WarpageSolverOptions::block_amg_opts)
+      .def_rw("amg_opts", &fem::WarpageSolverOptions::amg_opts)
+      .def_rw("krylov_opts", &fem::WarpageSolverOptions::krylov_opts)
+      .def_rw("parallel_assembly", &fem::WarpageSolverOptions::parallel_assembly)
       .def_rw("auto_321_stabilization", &fem::WarpageSolverOptions::auto_321_stabilization);
 
   nb::class_<fem::NonlinearSolverOptions>(m, "NonlinearSolverOptions")
       .def(nb::init<>())
+      .def_rw("base", &fem::NonlinearSolverOptions::base)
       .def_rw("num_load_steps", &fem::NonlinearSolverOptions::num_load_steps)
       .def_rw("max_newton_iters", &fem::NonlinearSolverOptions::max_newton_iters)
       .def_rw("rel_force_tol", &fem::NonlinearSolverOptions::rel_force_tol)
-      .def_rw("rel_disp_tol", &fem::NonlinearSolverOptions::rel_disp_tol);
+      .def_rw("rel_disp_tol", &fem::NonlinearSolverOptions::rel_disp_tol)
+      .def_rw("imperfection_force", &fem::NonlinearSolverOptions::imperfection_force);
 
   nb::class_<fem::BucklingOptions>(m, "BucklingOptions")
       .def(nb::init<>())
+      .def_rw("base", &fem::BucklingOptions::base)
       .def_rw("num_modes", &fem::BucklingOptions::num_modes)
       .def_rw("eig_tol", &fem::BucklingOptions::eig_tol);
 
@@ -1439,6 +1797,127 @@ NB_MODULE(_openmold_core, m) {
           nb::arg("mesh"),
           nb::arg("problem"),
           nb::arg("opts") = fem::BucklingOptions{});
+
+  // CRIMS Anisotropic Shrinkage & Empirical-Hybrid Calibration
+  nb::class_<fem::OrientationTensor3D>(m, "OrientationTensor3D")
+      .def(nb::init<>())
+      .def(
+          nb::init<Real, Real, Real, Real, Real, Real>(),
+          nb::arg("a11"),
+          nb::arg("a22"),
+          nb::arg("a33"),
+          nb::arg("a12") = 0.0,
+          nb::arg("a13") = 0.0,
+          nb::arg("a23") = 0.0)
+      .def_rw("a11", &fem::OrientationTensor3D::a11)
+      .def_rw("a22", &fem::OrientationTensor3D::a22)
+      .def_rw("a33", &fem::OrientationTensor3D::a33)
+      .def_rw("a12", &fem::OrientationTensor3D::a12)
+      .def_rw("a13", &fem::OrientationTensor3D::a13)
+      .def_rw("a23", &fem::OrientationTensor3D::a23)
+      .def("trace", &fem::OrientationTensor3D::trace)
+      .def_static("isotropic", &fem::OrientationTensor3D::isotropic)
+      .def_static("aligned_x", &fem::OrientationTensor3D::aligned_x)
+      .def_static("from_direction", &fem::OrientationTensor3D::from_direction, nb::arg("p"));
+
+  nb::class_<fem::PrincipalFrame>(m, "PrincipalFrame")
+      .def(nb::init<>())
+      .def_ro("lambda_", &fem::PrincipalFrame::lambda)
+      .def_ro("Q", &fem::PrincipalFrame::Q)
+      .def("axis", &fem::PrincipalFrame::axis, nb::arg("k"));
+
+  nb::class_<fem::CRIMSCoefficients>(m, "CRIMSCoefficients")
+      .def(nb::init<>())
+      .def_rw("A1", &fem::CRIMSCoefficients::A1)
+      .def_rw("A2", &fem::CRIMSCoefficients::A2)
+      .def_rw("A3", &fem::CRIMSCoefficients::A3)
+      .def_rw("A4", &fem::CRIMSCoefficients::A4)
+      .def_rw("A5", &fem::CRIMSCoefficients::A5)
+      .def_rw("A6", &fem::CRIMSCoefficients::A6)
+      .def_rw("P_ref", &fem::CRIMSCoefficients::P_ref)
+      .def_rw("Tdot_ref", &fem::CRIMSCoefficients::Tdot_ref)
+      .def_rw("cool_rate_weight", &fem::CRIMSCoefficients::cool_rate_weight)
+      .def("as_array", &fem::CRIMSCoefficients::as_array)
+      .def_static(
+          "from_array",
+          &fem::CRIMSCoefficients::from_array,
+          nb::arg("a"),
+          nb::arg("P_ref_val") = 50.0e6,
+          nb::arg("Tdot_ref_val") = 10.0,
+          nb::arg("cool_weight") = 0.1)
+      .def_static("pa66_gf30", &fem::CRIMSCoefficients::pa66_gf30)
+      .def_static("unfilled_abs", &fem::CRIMSCoefficients::unfilled_abs)
+      .def_static("pp_homopolymer", &fem::CRIMSCoefficients::pp_homopolymer);
+
+  nb::class_<fem::CRIMSLocalState>(m, "CRIMSLocalState")
+      .def(nb::init<>())
+      .def_rw("volumetric_shrinkage", &fem::CRIMSLocalState::volumetric_shrinkage)
+      .def_rw("crystallinity", &fem::CRIMSLocalState::crystallinity)
+      .def_rw("cooling_rate", &fem::CRIMSLocalState::cooling_rate)
+      .def_rw("packing_pressure", &fem::CRIMSLocalState::packing_pressure)
+      .def_rw("frozen_layer_fraction", &fem::CRIMSLocalState::frozen_layer_fraction)
+      .def_rw("orientation", &fem::CRIMSLocalState::orientation);
+
+  nb::class_<fem::CRIMSEvalResult>(m, "CRIMSEvalResult")
+      .def_ro("shrinkage_parallel", &fem::CRIMSEvalResult::shrinkage_parallel)
+      .def_ro("shrinkage_perpendicular", &fem::CRIMSEvalResult::shrinkage_perpendicular)
+      .def_ro("shrinkage_thickness", &fem::CRIMSEvalResult::shrinkage_thickness)
+      .def_ro("eps_local", &fem::CRIMSEvalResult::eps_local)
+      .def_ro("eps_global", &fem::CRIMSEvalResult::eps_global)
+      .def_ro("sigma_residual_global", &fem::CRIMSEvalResult::sigma_residual_global)
+      .def_ro("frame", &fem::CRIMSEvalResult::frame);
+
+  nb::class_<fem::CRIMSCouponRun>(m, "CRIMSCouponRun")
+      .def(nb::init<>())
+      .def_rw("state", &fem::CRIMSCouponRun::state)
+      .def_rw("measured_parallel_shrinkage", &fem::CRIMSCouponRun::measured_parallel_shrinkage)
+      .def_rw("measured_perpendicular_shrinkage", &fem::CRIMSCouponRun::measured_perpendicular_shrinkage)
+      .def_rw("has_thickness_measurement", &fem::CRIMSCouponRun::has_thickness_measurement)
+      .def_rw("measured_thickness_shrinkage", &fem::CRIMSCouponRun::measured_thickness_shrinkage)
+      .def_rw("weight", &fem::CRIMSCouponRun::weight);
+
+  nb::class_<fem::CRIMSFitOptions>(m, "CRIMSFitOptions")
+      .def(nb::init<>())
+      .def_rw("ridge_lambda", &fem::CRIMSFitOptions::ridge_lambda)
+      .def_rw("P_ref", &fem::CRIMSFitOptions::P_ref)
+      .def_rw("Tdot_ref", &fem::CRIMSFitOptions::Tdot_ref)
+      .def_rw("cool_rate_weight", &fem::CRIMSFitOptions::cool_rate_weight);
+
+  nb::class_<fem::CRIMSFitResult>(m, "CRIMSFitResult")
+      .def_ro("coeffs", &fem::CRIMSFitResult::coeffs)
+      .def_ro("converged", &fem::CRIMSFitResult::converged)
+      .def_ro("num_equations", &fem::CRIMSFitResult::num_equations)
+      .def_ro("rmse_parallel", &fem::CRIMSFitResult::rmse_parallel)
+      .def_ro("rmse_perpendicular", &fem::CRIMSFitResult::rmse_perpendicular)
+      .def_ro("rmse_total", &fem::CRIMSFitResult::rmse_total)
+      .def_ro("max_abs_error", &fem::CRIMSFitResult::max_abs_error)
+      .def_ro("r_squared", &fem::CRIMSFitResult::r_squared)
+      .def_ro("condition_number", &fem::CRIMSFitResult::condition_number);
+
+  m.def("eigendecompose_orientation", &fem::eigendecompose_orientation, nb::arg("A"));
+  m.def("bond_stress_matrix", &fem::bond_stress_matrix, nb::arg("Q"));
+  m.def("bond_strain_matrix", &fem::bond_strain_matrix, nb::arg("Q"));
+  m.def(
+      "evaluate_crims",
+      [](const fem::CRIMSCoefficients& coeffs, const fem::CRIMSLocalState& state) {
+        return fem::evaluate_crims(coeffs, state, nullptr);
+      },
+      nb::arg("coeffs"),
+      nb::arg("state"));
+  m.def(
+      "evaluate_crims_field",
+      [](const fem::CRIMSCoefficients& coeffs, const std::vector<fem::CRIMSLocalState>& states) {
+        std::vector<fem::Vec6> eps_out;
+        fem::evaluate_crims_field(coeffs, states, eps_out, nullptr, nullptr);
+        return eps_out;
+      },
+      nb::arg("coeffs"),
+      nb::arg("states"));
+  m.def(
+      "fit_crims_coefficients",
+      &fem::fit_crims_coefficients,
+      nb::arg("runs"),
+      nb::arg("opts") = fem::CRIMSFitOptions{});
 
   // =========================================================================
   // Specialty Physics: Cure, Crystallinity, Multi-Shot, 3-Phase Gas-Assist (Phase 5)

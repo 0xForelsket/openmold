@@ -88,6 +88,7 @@ target_link_libraries(openmold_process PUBLIC openmold_common)
 
 add_library(openmold_fvm STATIC
   core/fvm/src/fill_pack_solver.cpp
+  core/fvm/src/moldflow_physics.cpp
 )
 target_include_directories(openmold_fvm PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/core/fvm/include
@@ -170,6 +171,7 @@ add_library(openmold_fem STATIC
   core/fem/src/elements.cpp
   core/fem/src/viscoelastic.cpp
   core/fem/src/warpage_solver.cpp
+  core/fem/src/crims.cpp
 )
 target_include_directories(openmold_fem PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/core/fem/include
@@ -361,6 +363,22 @@ if(OPENMOLD_BUILD_TESTS)
     Catch2::Catch2
   )
   catch_discover_tests(openmold_parity_linalg_tests)
+
+  add_executable(openmold_parity_physics_tests
+    vv/parity/test_main.cpp
+    vv/parity/test_fvm_moldflow_physics.cpp
+    vv/parity/test_fem_parity.cpp
+  )
+  target_link_libraries(openmold_parity_physics_tests PRIVATE
+    openmold_mesh
+    openmold_linalg
+    openmold_materials
+    openmold_process
+    openmold_fvm
+    openmold_fem
+    Catch2::Catch2
+  )
+  catch_discover_tests(openmold_parity_physics_tests)
 
   add_executable(openmold_parity_cad_tests
     vv/parity/test_main.cpp

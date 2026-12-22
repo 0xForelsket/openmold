@@ -4,6 +4,7 @@
 #include <openmold/fem/elements.hpp>
 #include <openmold/fem/viscoelastic.hpp>
 #include <openmold/linalg/amg.hpp>
+#include <openmold/linalg/block_amg.hpp>
 #include <openmold/linalg/krylov.hpp>
 #include <openmold/linalg/sparse_matrix.hpp>
 #include <openmold/mesh/mesh.hpp>
@@ -49,16 +50,22 @@ struct PatchTraction {
 };
 
 enum class LinearSolverType {
-  Auto,      ///< Try AnisotropicAMG + PCG first; fallback to RCM-profile LDL^T if needed
-  AMG_PCG,   ///< Strictly openmold::linalg::AnisotropicAMG + solve_pcg
-  DirectLDLT ///< Reverse Cuthill-McKee sparse/profile symmetric LDL^T direct solver
+  Auto,                   ///< Primary: 3x3 rigid-body BlockElasticityAMG + PCG; SkylineLDLT fallback if non-SPD
+  BlockAMG,               ///< Strictly 3x3 rigid-body openmold::linalg::BlockElasticityAMG + solve_pcg
+  AMG_PCG,                ///< Strictly scalar openmold::linalg::AnisotropicAMG + solve_pcg
+  DirectLDLT,             ///< Reverse Cuthill-McKee sparse/profile symmetric LDL^T direct solver
+  SkylineLDLT = DirectLDLT///< Alias for RCM Skyline LDL^T exact reference / small-mesh solver
 };
 
 struct WarpageSolverOptions {
   ElementOptions elem_opts;
   LinearSolverType linear_solver{LinearSolverType::Auto};
+  linalg::BlockAMGOptions block_amg_opts{};
   linalg::AMGOptions amg_opts{};
   linalg::SolverOptions krylov_opts{1500, 1e-10, 1e-14, 40};
+
+  /// Use Kokkos-parallel atomic-free element evaluation + parallel CSR row gather.
+  bool parallel_assembly{true};
 
   /// Automatically apply 3-2-1 kinematic stabilization when no Dirichlet BCs are provided
   /// (eliminates all 6 rigid-body modes with zero constraint stress under free expansion).
@@ -151,6 +158,15 @@ struct BucklingResult {
   std::vector<Real> residual_norms;
 };
 
+/// Raw assembled global linear system K * u = f in sorted CSR format (prior to BCs).
+struct AssembledSystem {
+  Index n_dofs{0};
+  std::vector<Offset> row_ptr;
+  std::vector<Index> col_idx;
+  std::vector<Real> values;
+  std::vector<Real> rhs;
+};
+
 // ============================================================================
 // Dual-Fidelity Structural Warpage & Buckling Solver
 // ============================================================================
@@ -187,6 +203,15 @@ class WarpageSolver {
       const mesh::HybridMesh& mesh,
       const WarpageProblem& problem,
       const BucklingOptions& opts = {}) const;
+
+  /// Assemble global linear stiffness matrix K (sorted CSR) and thermal/residual load
+  /// vector f (without Dirichlet BCs) using either Kokkos-parallel atomic-free element
+  /// evaluation + parallel CSR row gather (`parallel = true`) or reference serial assembly.
+  static AssembledSystem assemble_linear_system(
+      const mesh::HybridMesh& mesh,
+      const WarpageProblem& problem,
+      const ElementOptions& elem_opts = {},
+      bool parallel = true);
 
   /// Utility: extract unique node indices belonging to a named HybridMesh boundary patch.
   static std::vector<Index> collect_patch_nodes(

@@ -63,7 +63,8 @@ inline Vec3 solve_wlsq_3x3(
   };
 }
 
-inline Real compute_shear_rate_from_grad(const Vec3& gux, const Vec3& guy, const Vec3& guz) {
+KOKKOS_INLINE_FUNCTION
+Real compute_shear_rate_from_grad(const Vec3& gux, const Vec3& guy, const Vec3& guz) {
   const Real dxx = gux.x;
   const Real dyy = guy.y;
   const Real dzz = guz.z;
@@ -71,7 +72,62 @@ inline Real compute_shear_rate_from_grad(const Vec3& gux, const Vec3& guy, const
   const Real dxz = 0.5 * (gux.z + guz.x);
   const Real dyz = 0.5 * (guy.z + guz.y);
   const Real dd = dxx * dxx + dyy * dyy + dzz * dzz + 2.0 * (dxy * dxy + dxz * dxz + dyz * dyz);
-  return std::sqrt(std::max(0.0, 2.0 * dd));
+  return Kokkos::sqrt(Kokkos::fmax(0.0, 2.0 * dd));
+}
+
+template <typename TVal>
+inline void copy_vec_to_view(const std::vector<TVal>& src, View1D<TVal>& dst) {
+  auto h = Kokkos::create_mirror_view(dst);
+  const size_t n = src.size();
+  for (size_t i = 0; i < n; ++i) h(i) = src[i];
+  Kokkos::deep_copy(dst, h);
+}
+
+template <typename TVal>
+inline void copy_view_to_vec(const View1D<TVal>& src, std::vector<TVal>& dst) {
+  auto h = Kokkos::create_mirror_view_and_copy(HostMemSpace{}, src);
+  const size_t n = h.extent(0);
+  dst.resize(n);
+  for (size_t i = 0; i < n; ++i) dst[i] = h(i);
+}
+
+KOKKOS_INLINE_FUNCTION
+Real rheology_tangent_viscosity_dev(
+    const materials::PolymerMaterial& mat,
+    Real gd,
+    Real T,
+    Real p,
+    Real alpha_par = 1.0,
+    Real cure_alpha = 0.0) {
+  const Real eta = mat.viscosity(gd, T, p, cure_alpha);
+  const Real gd_pos = Kokkos::fmax(gd, 0.0);
+  const Real ap = Kokkos::fmin(Kokkos::fmax(alpha_par, 0.0), 1.0);
+  if (ap <= 1e-12 || gd_pos <= 1e-12) return eta;
+  if (mat.use_power_law) {
+    if (mat.pl_n == 1.0 || eta >= mat.cross_wlf.eta_max * 0.999999) {
+      return eta;
+    }
+    return Kokkos::fmax(eta * (1.0 - ap * (1.0 - mat.pl_n)), 1e-9);
+  }
+  if (mat.use_castro_macosko) {
+    if (cure_alpha >= mat.castro_macosko.alpha_g - 1e-6 ||
+        eta >= mat.castro_macosko.eta_max * 0.999999 || mat.castro_macosko.tau_star <= 0.0) {
+      return eta;
+    }
+    const Real eta0 = mat.viscosity(0.0, T, p, cure_alpha);
+    const Real r_pow =
+        Kokkos::pow((eta0 * gd_pos) / mat.castro_macosko.tau_star, 1.0 - mat.castro_macosko.n);
+    const Real s = r_pow / (1.0 + r_pow);
+    return Kokkos::fmax(eta * (1.0 - ap * (1.0 - mat.castro_macosko.n) * s), 1e-9);
+  }
+  if (T <= mat.cross_wlf.T_no_flow || eta >= mat.cross_wlf.eta_max * 0.999999 ||
+      mat.cross_wlf.tau_star <= 0.0) {
+    return eta;
+  }
+  const Real eta0 = mat.viscosity(0.0, T, p, 0.0);
+  const Real r_pow = Kokkos::pow((eta0 * gd_pos) / mat.cross_wlf.tau_star, 1.0 - mat.cross_wlf.n);
+  const Real s = r_pow / (1.0 + r_pow);
+  return Kokkos::fmax(eta * (1.0 - ap * (1.0 - mat.cross_wlf.n) * s), 1e-9);
 }
 
 inline bool is_pressure_boundary(const PatchBC& bc, bool vent_is_open) {
@@ -87,6 +143,33 @@ inline Real pressure_boundary_value(const PatchBC& bc, Real p_ambient) {
 }
 
 }  // namespace
+
+void FillPackSolver::DeviceWorkBuffers::allocate(Index n_cells, Index n_faces) {
+  rho_poly = View1D<Real>("fvm_dev_rho_poly", n_cells);
+  psi_poly = View1D<Real>("fvm_dev_psi_poly", n_cells);
+  beta_poly = View1D<Real>("fvm_dev_beta_poly", n_cells);
+  cp_cell = View1D<Real>("fvm_dev_cp_cell", n_cells);
+  k_cell = View1D<Real>("fvm_dev_k_cell", n_cells);
+  eta_poly = View1D<Real>("fvm_dev_eta_poly", n_cells);
+
+  grad_ux = View1D<Vec3>("fvm_dev_grad_ux", n_cells);
+  grad_uy = View1D<Vec3>("fvm_dev_grad_uy", n_cells);
+  grad_uz = View1D<Vec3>("fvm_dev_grad_uz", n_cells);
+  gd_face = View1D<Real>("fvm_dev_gd_face", n_faces);
+  eta_face = View1D<Real>("fvm_dev_eta_face", n_faces);
+  eta_tan_x = View1D<Real>("fvm_dev_eta_tan_x", n_faces);
+  eta_tan_y = View1D<Real>("fvm_dev_eta_tan_y", n_faces);
+  eta_tan_z = View1D<Real>("fvm_dev_eta_tan_z", n_faces);
+
+  phi_low = View1D<Real>("fvm_dev_phi_low", n_cells);
+  P_plus = View1D<Real>("fvm_dev_P_plus", n_cells);
+  P_minus = View1D<Real>("fvm_dev_P_minus", n_cells);
+  R_plus = View1D<Real>("fvm_dev_R_plus", n_cells);
+  R_minus = View1D<Real>("fvm_dev_R_minus", n_cells);
+  anti_div = View1D<Real>("fvm_dev_anti_div", n_cells);
+  rho_poly_old = View1D<Real>("fvm_dev_rho_poly_old", n_cells);
+  rho_poly_new = View1D<Real>("fvm_dev_rho_poly_new", n_cells);
+}
 
 FillPackSolver::FillPackSolver(
     const mesh::HybridMesh& mesh,
@@ -105,6 +188,7 @@ FillPackSolver::FillPackSolver(
   }
 
   build_mesh_cache_and_sparsity();
+  dev_.allocate(mesh_.num_cells(), mesh_.num_faces());
 
   const Real rho_poly0 = material_.density(config_.T_init, config_.p_init);
   const Real rho0 = config_.phi_init * rho_poly0 + (1.0 - config_.phi_init) * config_.rho_air;
@@ -229,6 +313,336 @@ linalg::CSRMatrix<Real> FillPackSolver::make_csr(const std::vector<Real>& vals) 
       sparsity_.n_cells, sparsity_.n_cells, sparsity_.row_ptr, sparsity_.col_idx, vals);
 }
 
+// ============================================================================
+// Kokkos Device-Resident Hot-Loop Kernels over FVMState & HybridMesh Views
+// ============================================================================
+
+void FillPackSolver::evaluate_cell_thermo_rheology_device(
+    const std::vector<Real>& T,
+    const std::vector<Real>& p,
+    const std::vector<Real>& phi,
+    const std::vector<Real>& gd_cell,
+    bool cold_seed,
+    Real omega_eta,
+    bool multiphase_blend,
+    bool update_rho_poly,
+    Real T_melt_ref,
+    Real eta_air_eff,
+    std::vector<Real>& rho_poly,
+    std::vector<Real>& rho_mix,
+    std::vector<Real>& psi_poly,
+    std::vector<Real>& beta_poly,
+    std::vector<Real>& cp_cell,
+    std::vector<Real>& k_cell,
+    std::vector<Real>& eta_poly,
+    std::vector<Real>& eta_mix) {
+  const Index n = m_.n_cells;
+  copy_vec_to_view(T, state_.T);
+  copy_vec_to_view(p, state_.p);
+  copy_vec_to_view(phi, state_.phi);
+  copy_vec_to_view(gd_cell, state_.gamma_dot);
+  if (!update_rho_poly && static_cast<Index>(rho_poly.size()) == n) {
+    copy_vec_to_view(rho_poly, dev_.rho_poly);
+  }
+  if (omega_eta < 1.0 && static_cast<Index>(eta_poly.size()) == n) {
+    copy_vec_to_view(eta_poly, dev_.eta_poly);
+  }
+
+  const auto mat = material_;
+  const Real rho_air = config_.rho_air;
+  auto T_v = state_.T;
+  auto p_v = state_.p;
+  auto phi_v = state_.phi;
+  auto gd_v = state_.gamma_dot;
+  auto rho_mix_v = state_.rho;
+  auto eta_mix_v = state_.eta;
+  auto rho_poly_v = dev_.rho_poly;
+  auto psi_v = dev_.psi_poly;
+  auto beta_v = dev_.beta_poly;
+  auto cp_v = dev_.cp_cell;
+  auto k_v = dev_.k_cell;
+  auto eta_poly_v = dev_.eta_poly;
+
+  Kokkos::parallel_for(
+      "fvm::eval_cell_thermo_rheology", n, KOKKOS_LAMBDA(const Index c) {
+        const Real ph = Kokkos::fmin(Kokkos::fmax(phi_v(c), 0.0), 1.0);
+        const Real Tc = T_v(c);
+        const Real pc = p_v(c);
+        const Real T_poly = (multiphase_blend && ph < 0.5) ? T_melt_ref : Tc;
+
+        Real rp = rho_poly_v(c);
+        Real psi = 0.0;
+        if (update_rho_poly) {
+          rp = mat.density(T_poly, pc);
+          psi = mat.compressibility_drho_dp(T_poly, pc);
+          rho_poly_v(c) = rp;
+        }
+        psi_v(c) = psi;
+        beta_v(c) = mat.thermal_expansion_beta(Tc, pc);
+
+        const Real rm = multiphase_blend ? (ph * rp + (1.0 - ph) * rho_air) : rp;
+        rho_mix_v(c) = rm;
+
+        const Real cp_p = mat.cp(Tc);
+        const Real k_p = mat.thermal_conductivity(Tc);
+        if (multiphase_blend) {
+          const Real rm_safe = Kokkos::fmax(rm, 1e-6);
+          cp_v(c) = (ph * rp * cp_p + (1.0 - ph) * rho_air * kAirCp) / rm_safe;
+          k_v(c) = ph * k_p + (1.0 - ph) * kAirK;
+        } else {
+          cp_v(c) = cp_p;
+          k_v(c) = k_p;
+        }
+
+        const Real gd_eval = cold_seed ? 100.0 : gd_v(c);
+        const Real ep_new = mat.viscosity(gd_eval, T_poly, pc);
+        const Real ep =
+            (omega_eta < 1.0) ? (omega_eta * ep_new + (1.0 - omega_eta) * eta_poly_v(c)) : ep_new;
+        eta_poly_v(c) = ep;
+        eta_mix_v(c) = multiphase_blend ? (ph * ep + (1.0 - ph) * eta_air_eff) : ep;
+      });
+  Kokkos::fence();
+
+  if (update_rho_poly) copy_view_to_vec(dev_.rho_poly, rho_poly);
+  copy_view_to_vec(state_.rho, rho_mix);
+  if (!psi_poly.empty()) copy_view_to_vec(dev_.psi_poly, psi_poly);
+  if (!beta_poly.empty()) copy_view_to_vec(dev_.beta_poly, beta_poly);
+  if (!cp_cell.empty()) copy_view_to_vec(dev_.cp_cell, cp_cell);
+  if (!k_cell.empty()) copy_view_to_vec(dev_.k_cell, k_cell);
+  copy_view_to_vec(dev_.eta_poly, eta_poly);
+  if (&eta_mix != &eta_poly) copy_view_to_vec(state_.eta, eta_mix);
+}
+
+void FillPackSolver::evaluate_interior_face_viscosity_device(
+    const std::vector<Real>& T,
+    const std::vector<Real>& p,
+    const std::vector<Real>& phi,
+    const std::vector<Real>& gd_face,
+    const std::vector<Real>& ux,
+    const std::vector<Real>& uy,
+    const std::vector<Real>& uz,
+    bool cold_seed,
+    Real omega_eta,
+    bool do_tangent,
+    bool multiphase_blend,
+    Real T_melt_ref,
+    Real eta_air_eff,
+    std::vector<Real>& eta_face,
+    std::vector<Real>* eta_tan_x,
+    std::vector<Real>* eta_tan_y,
+    std::vector<Real>* eta_tan_z) {
+  const Index n_int = m_.n_int_faces;
+  copy_vec_to_view(T, state_.T);
+  copy_vec_to_view(p, state_.p);
+  copy_vec_to_view(phi, state_.phi);
+  copy_vec_to_view(gd_face, dev_.gd_face);
+  if (omega_eta < 1.0) {
+    copy_vec_to_view(eta_face, dev_.eta_face);
+  }
+  if (do_tangent) {
+    copy_vec_to_view(ux, state_.ux);
+    copy_vec_to_view(uy, state_.uy);
+    copy_vec_to_view(uz, state_.uz);
+  }
+
+  const auto mat = material_;
+  auto f_own = mesh_.face_owner;
+  auto f_nei = mesh_.face_neighbor;
+  auto f_w = mesh_.face_weight;
+  auto f_dist = mesh_.face_dist;
+  auto T_v = state_.T;
+  auto p_v = state_.p;
+  auto phi_v = state_.phi;
+  auto ux_v = state_.ux;
+  auto uy_v = state_.uy;
+  auto uz_v = state_.uz;
+  auto gd_f_v = dev_.gd_face;
+  auto eta_f_v = dev_.eta_face;
+  auto etx_v = dev_.eta_tan_x;
+  auto ety_v = dev_.eta_tan_y;
+  auto etz_v = dev_.eta_tan_z;
+
+  Kokkos::parallel_for(
+      "fvm::eval_int_face_viscosity", n_int, KOKKOS_LAMBDA(const Index f) {
+        const Index own = f_own(f);
+        const Index nei = f_nei(f);
+        const Real g = f_w(f);
+        const Real phf = Kokkos::fmin(Kokkos::fmax(g * phi_v(own) + (1.0 - g) * phi_v(nei), 0.0), 1.0);
+        const Real Tf = (multiphase_blend && phf < 0.5)
+                            ? T_melt_ref
+                            : (g * T_v(own) + (1.0 - g) * T_v(nei));
+        const Real pf = g * p_v(own) + (1.0 - g) * p_v(nei);
+        const Real gd_eval = cold_seed ? 100.0 : gd_f_v(f);
+        const Real ep = mat.viscosity(gd_eval, Tf, pf);
+        const Real ef_new = multiphase_blend ? (phf * ep + (1.0 - phf) * eta_air_eff) : ep;
+        const Real ef =
+            (omega_eta < 1.0) ? (omega_eta * ef_new + (1.0 - omega_eta) * eta_f_v(f)) : ef_new;
+        eta_f_v(f) = ef;
+
+        if (do_tangent) {
+          if (gd_eval > 1e-12) {
+            const Real inv_d = 1.0 / Kokkos::fmax(f_dist(f), 1e-30);
+            const Real inv_gd2 = 1.0 / (gd_eval * gd_eval);
+            const Real gx = (ux_v(nei) - ux_v(own)) * inv_d;
+            const Real gy = (uy_v(nei) - uy_v(own)) * inv_d;
+            const Real gz = (uz_v(nei) - uz_v(own)) * inv_d;
+            etx_v(f) = rheology_tangent_viscosity_dev(
+                mat, gd_eval, Tf, pf, Kokkos::fmin(1.0, gx * gx * inv_gd2));
+            ety_v(f) = rheology_tangent_viscosity_dev(
+                mat, gd_eval, Tf, pf, Kokkos::fmin(1.0, gy * gy * inv_gd2));
+            etz_v(f) = rheology_tangent_viscosity_dev(
+                mat, gd_eval, Tf, pf, Kokkos::fmin(1.0, gz * gz * inv_gd2));
+          } else {
+            etx_v(f) = ef;
+            ety_v(f) = ef;
+            etz_v(f) = ef;
+          }
+        }
+      });
+  Kokkos::fence();
+
+  auto ef_h = Kokkos::create_mirror_view_and_copy(HostMemSpace{}, dev_.eta_face);
+  for (Index f = 0; f < n_int; ++f) eta_face[f] = ef_h(f);
+
+  if (do_tangent && eta_tan_x && eta_tan_y && eta_tan_z) {
+    auto tx_h = Kokkos::create_mirror_view_and_copy(HostMemSpace{}, dev_.eta_tan_x);
+    auto ty_h = Kokkos::create_mirror_view_and_copy(HostMemSpace{}, dev_.eta_tan_y);
+    auto tz_h = Kokkos::create_mirror_view_and_copy(HostMemSpace{}, dev_.eta_tan_z);
+    for (Index f = 0; f < n_int; ++f) {
+      (*eta_tan_x)[f] = tx_h(f);
+      (*eta_tan_y)[f] = ty_h(f);
+      (*eta_tan_z)[f] = tz_h(f);
+    }
+  }
+}
+
+void FillPackSolver::compute_cell_and_interior_shear_rate_device(
+    const std::vector<Real>& ux,
+    const std::vector<Real>& uy,
+    const std::vector<Real>& uz,
+    const std::vector<Vec3>& grad_ux,
+    const std::vector<Vec3>& grad_uy,
+    const std::vector<Vec3>& grad_uz,
+    std::vector<Real>& gamma_dot_cell,
+    std::vector<Real>& gamma_dot_face) {
+  const Index n = m_.n_cells;
+  const Index n_int = m_.n_int_faces;
+  copy_vec_to_view(ux, state_.ux);
+  copy_vec_to_view(uy, state_.uy);
+  copy_vec_to_view(uz, state_.uz);
+  copy_vec_to_view(grad_ux, dev_.grad_ux);
+  copy_vec_to_view(grad_uy, dev_.grad_uy);
+  copy_vec_to_view(grad_uz, dev_.grad_uz);
+
+  auto gux_v = dev_.grad_ux;
+  auto guy_v = dev_.grad_uy;
+  auto guz_v = dev_.grad_uz;
+  auto gd_c_v = state_.gamma_dot;
+  auto gd_f_v = dev_.gd_face;
+
+  Kokkos::parallel_for(
+      "fvm::cell_shear_rate", n, KOKKOS_LAMBDA(const Index c) {
+        gd_c_v(c) = compute_shear_rate_from_grad(gux_v(c), guy_v(c), guz_v(c));
+      });
+
+  auto f_own = mesh_.face_owner;
+  auto f_nei = mesh_.face_neighbor;
+  auto f_w = mesh_.face_weight;
+  auto f_dist = mesh_.face_dist;
+  auto cx_v = mesh_.cell_cx;
+  auto cy_v = mesh_.cell_cy;
+  auto cz_v = mesh_.cell_cz;
+  auto ux_v = state_.ux;
+  auto uy_v = state_.uy;
+  auto uz_v = state_.uz;
+
+  Kokkos::parallel_for(
+      "fvm::int_face_shear_rate", n_int, KOKKOS_LAMBDA(const Index f) {
+        const Index own = f_own(f);
+        const Index nei = f_nei(f);
+        const Real g = f_w(f);
+        const Real dist = Kokkos::fmax(f_dist(f), 1e-30);
+        const Vec3 dvec{cx_v(nei) - cx_v(own), cy_v(nei) - cy_v(own), cz_v(nei) - cz_v(own)};
+        const Vec3 ef = dvec / dist;
+
+        Vec3 gux = g * gux_v(own) + (1.0 - g) * gux_v(nei);
+        Vec3 guy = g * guy_v(own) + (1.0 - g) * guy_v(nei);
+        Vec3 guz = g * guz_v(own) + (1.0 - g) * guz_v(nei);
+
+        gux += ((ux_v(nei) - ux_v(own)) / dist - dot(gux, ef)) * ef;
+        guy += ((uy_v(nei) - uy_v(own)) / dist - dot(guy, ef)) * ef;
+        guz += ((uz_v(nei) - uz_v(own)) / dist - dot(guz, ef)) * ef;
+
+        gd_f_v(f) = compute_shear_rate_from_grad(gux, guy, guz);
+      });
+  Kokkos::fence();
+
+  copy_view_to_vec(state_.gamma_dot, gamma_dot_cell);
+  auto gdf_h = Kokkos::create_mirror_view_and_copy(HostMemSpace{}, dev_.gd_face);
+  for (Index f = 0; f < n_int; ++f) gamma_dot_face[f] = gdf_h(f);
+}
+
+void FillPackSolver::mules_limiter_and_clip_device(
+    Real sub_dt,
+    Real f1,
+    const std::vector<Real>& rho_poly_old,
+    const std::vector<Real>& rho_poly_new,
+    const std::vector<Real>& phi_low,
+    const std::vector<Real>& P_plus,
+    const std::vector<Real>& P_minus,
+    std::vector<Real>& R_plus,
+    std::vector<Real>& R_minus,
+    const std::vector<Real>* anti_div,
+    std::vector<Real>* phi_out) {
+  const Index n = m_.n_cells;
+  copy_vec_to_view(rho_poly_old, dev_.rho_poly_old);
+  copy_vec_to_view(rho_poly_new, dev_.rho_poly_new);
+  copy_vec_to_view(phi_low, dev_.phi_low);
+
+  auto rho0_v = dev_.rho_poly_old;
+  auto rho1_v = dev_.rho_poly_new;
+  auto vol_v = mesh_.cell_vol;
+  auto phil_v = dev_.phi_low;
+
+  if (!anti_div) {
+    copy_vec_to_view(P_plus, dev_.P_plus);
+    copy_vec_to_view(P_minus, dev_.P_minus);
+    auto Pp_v = dev_.P_plus;
+    auto Pm_v = dev_.P_minus;
+    auto Rp_v = dev_.R_plus;
+    auto Rm_v = dev_.R_minus;
+
+    Kokkos::parallel_for(
+        "fvm::mules_cell_limiters", n, KOKKOS_LAMBDA(const Index c) {
+          const Real rho1 = rho0_v(c) + f1 * (rho1_v(c) - rho0_v(c));
+          const Real cap = rho1 * vol_v(c) / sub_dt;
+          const Real q_plus = Kokkos::fmax(0.0, 1.0 - phil_v(c)) * cap;
+          const Real q_minus = Kokkos::fmax(0.0, phil_v(c)) * cap;
+          Rp_v(c) = (Pp_v(c) > 1e-30) ? Kokkos::fmin(1.0, q_plus / Pp_v(c)) : 0.0;
+          Rm_v(c) = (Pm_v(c) > 1e-30) ? Kokkos::fmin(1.0, q_minus / Pm_v(c)) : 0.0;
+        });
+    Kokkos::fence();
+    copy_view_to_vec(dev_.R_plus, R_plus);
+    copy_view_to_vec(dev_.R_minus, R_minus);
+  } else if (phi_out) {
+    copy_vec_to_view(*anti_div, dev_.anti_div);
+    auto ad_v = dev_.anti_div;
+    auto phi_v = state_.phi;
+
+    Kokkos::parallel_for(
+        "fvm::mules_bounded_clip_update", n, KOKKOS_LAMBDA(const Index c) {
+          const Real rho1 = rho0_v(c) + f1 * (rho1_v(c) - rho0_v(c));
+          const Real cap = Kokkos::fmax(rho1 * vol_v(c), 1e-30);
+          Real val = phil_v(c) - (sub_dt * ad_v(c)) / cap;
+          if (val < 0.0 && val > -1e-12) val = 0.0;
+          if (val > 1.0 && val < 1.0 + 1e-12) val = 1.0;
+          phi_v(c) = Kokkos::fmin(Kokkos::fmax(val, 0.0), 1.0);
+        });
+    Kokkos::fence();
+    copy_view_to_vec(state_.phi, *phi_out);
+  }
+}
+
 void FillPackSolver::compute_scalar_grad_wlsq(
     const std::vector<Real>& field,
     const std::vector<GradBCType>& face_bc_type,
@@ -295,14 +709,33 @@ void FillPackSolver::compute_velocity_gradients_and_shear_rate(
     std::vector<Vec3>& grad_uy,
     std::vector<Vec3>& grad_uz,
     std::vector<Real>& gamma_dot_cell,
-    std::vector<Real>& gamma_dot_face) const {
+    std::vector<Real>& gamma_dot_face,
+    const std::vector<Real>* T_for_slip,
+    const std::vector<Real>* p_for_slip) {
   grad_ux.assign(static_cast<size_t>(m_.n_cells), Vec3{0.0, 0.0, 0.0});
   grad_uy.assign(static_cast<size_t>(m_.n_cells), Vec3{0.0, 0.0, 0.0});
   grad_uz.assign(static_cast<size_t>(m_.n_cells), Vec3{0.0, 0.0, 0.0});
   gamma_dot_cell.assign(static_cast<size_t>(m_.n_cells), 0.0);
   gamma_dot_face.assign(static_cast<size_t>(m_.n_faces), 0.0);
 
-  // Cell-centered WLSQ velocity gradients with exact wall no-slip and symmetry reflection.
+  const bool use_slip = config_.enable_wall_slip && config_.wall_slip_config.beta_s > 0.0 &&
+                        T_for_slip != nullptr && p_for_slip != nullptr;
+  const WallSlipModel slip_model(config_.wall_slip_config);
+
+  auto eval_wall_slip_vec = [&](Index fid, Index own, const PatchBC& bc, const Vec3& uc,
+                                const Vec3& nhat) -> Vec3 {
+    if (!use_slip) return Vec3{0.0, 0.0, 0.0};
+    const Vec3 u_tan = uc - dot(uc, nhat) * nhat;
+    const Real u_tan_mag = norm(u_tan);
+    if (u_tan_mag <= 1e-18) return Vec3{0.0, 0.0, 0.0};
+    const Real Tf = bc.fixed_temp ? (0.5 * ((*T_for_slip)[own] + bc.temperature)) : (*T_for_slip)[own];
+    const Real pf = (*p_for_slip)[own];
+    const auto st = slip_model.solve_wall_face_coupled(
+        material_, u_tan_mag, Tf, pf, m_.f_dist[fid], m_.f_dmag[fid]);
+    return (st.u_slip / u_tan_mag) * u_tan;
+  };
+
+  // Cell-centered WLSQ velocity gradients with exact wall no-slip / Navier-Mooney slip & symmetry.
   for (Index c = 0; c < m_.n_cells; ++c) {
     Real m00 = 0.0, m01 = 0.0, m02 = 0.0, m11 = 0.0, m12 = 0.0, m22 = 0.0;
     Real rx0 = 0.0, rx1 = 0.0, rx2 = 0.0;
@@ -333,7 +766,9 @@ void FillPackSolver::compute_velocity_gradients_and_shear_rate(
         const bool is_closed_vent = (bc.type == PatchBCType::Vent && !vent_open[fid]);
         if (bc.type == PatchBCType::Wall || is_closed_vent) {
           dr = xf - xc;
-          du = -uc;
+          const Vec3 ub =
+              (bc.type == PatchBCType::Wall) ? eval_wall_slip_vec(fid, c, bc, uc, nhat) : Vec3{};
+          du = ub - uc;
         } else if (bc.type == PatchBCType::Inlet && !bc.fixed_pressure) {
           dr = xf - xc;
           du = bc.velocity - uc;
@@ -376,32 +811,11 @@ void FillPackSolver::compute_velocity_gradients_and_shear_rate(
     grad_ux[c] = solve_wlsq_3x3(m00, m01, m02, m11, m12, m22, rx0, rx1, rx2);
     grad_uy[c] = solve_wlsq_3x3(m00, m01, m02, m11, m12, m22, ry0, ry1, ry2);
     grad_uz[c] = solve_wlsq_3x3(m00, m01, m02, m11, m12, m22, rz0, rz1, rz2);
-    gamma_dot_cell[c] = compute_shear_rate_from_grad(grad_ux[c], grad_uy[c], grad_uz[c]);
   }
 
-  // Compact face velocity gradients and shear rates (2nd-order accurate across thin-wall BLM prisms).
-  for (Index f = 0; f < m_.n_int_faces; ++f) {
-    const Index own = m_.f_own[f];
-    const Index nei = m_.f_nei[f];
-    const Real g = m_.f_w[f];
-    const Real dist = std::max(m_.f_dist[f], 1e-30);
-    const Vec3 dvec{
-        m_.cell_cx[nei] - m_.cell_cx[own],
-        m_.cell_cy[nei] - m_.cell_cy[own],
-        m_.cell_cz[nei] - m_.cell_cz[own],
-    };
-    const Vec3 ef = dvec / dist;
-
-    Vec3 gux = g * grad_ux[own] + (1.0 - g) * grad_ux[nei];
-    Vec3 guy = g * grad_uy[own] + (1.0 - g) * grad_uy[nei];
-    Vec3 guz = g * grad_uz[own] + (1.0 - g) * grad_uz[nei];
-
-    gux += ((ux[nei] - ux[own]) / dist - dot(gux, ef)) * ef;
-    guy += ((uy[nei] - uy[own]) / dist - dot(guy, ef)) * ef;
-    guz += ((uz[nei] - uz[own]) / dist - dot(guz, ef)) * ef;
-
-    gamma_dot_face[f] = compute_shear_rate_from_grad(gux, guy, guz);
-  }
+  // Kokkos device-resident cell & compact interior-face shear-rate computation over FVMState Views.
+  compute_cell_and_interior_shear_rate_device(
+      ux, uy, uz, grad_ux, grad_uy, grad_uz, gamma_dot_cell, gamma_dot_face);
 
   for (Index f = m_.n_int_faces; f < m_.n_faces; ++f) {
     const Index own = m_.f_own[f];
@@ -412,7 +826,14 @@ void FillPackSolver::compute_velocity_gradients_and_shear_rate(
 
     if (bc.type == PatchBCType::Wall || is_closed_vent ||
         (bc.type == PatchBCType::Inlet && !bc.fixed_pressure)) {
-      const Vec3 ub = (bc.type == PatchBCType::Inlet && !bc.fixed_pressure) ? bc.velocity : Vec3{};
+      Vec3 ub{};
+      if (bc.type == PatchBCType::Inlet && !bc.fixed_pressure) {
+        ub = bc.velocity;
+      } else if (bc.type == PatchBCType::Wall && use_slip) {
+        const Real area = std::max(m_.f_area[f], 1e-30);
+        const Vec3 nhat{m_.f_sx[f] / area, m_.f_sy[f] / area, m_.f_sz[f] / area};
+        ub = eval_wall_slip_vec(f, own, bc, Vec3{ux[own], uy[own], uz[own]}, nhat);
+      }
       const Real dist = std::max(m_.f_dist[f], 1e-30);
       const Vec3 dvec{
           m_.f_cx[f] - m_.cell_cx[own],
@@ -1013,19 +1434,44 @@ void FillPackSolver::solve_energy_equation(
     const std::vector<Real>& gamma_dot,
     const std::vector<Real>& T_old,
     std::vector<Real>& T,
-    std::vector<uint8_t>& frozen) const {
+    std::vector<uint8_t>& frozen) {
   const Index n = m_.n_cells;
   std::vector<Real> k_cell(static_cast<size_t>(n), 0.2);
   std::vector<Real> cp_cell(static_cast<size_t>(n), 2000.0);
+  std::vector<Real> beta_cell(static_cast<size_t>(n), 0.0);
 
-  for (Index c = 0; c < n; ++c) {
-    const Real ph = std::clamp(phi[c], 0.0, 1.0);
-    const Real rho_poly = material_.density(T[c], p[c]);
-    const Real cp_poly = material_.cp(T[c]);
-    const Real k_poly = material_.thermal_conductivity(T[c]);
-    const Real rho_mix = std::max(ph * rho_poly + (1.0 - ph) * config_.rho_air, 1e-6);
-    cp_cell[c] = (ph * rho_poly * cp_poly + (1.0 - ph) * config_.rho_air * kAirCp) / rho_mix;
-    k_cell[c] = ph * k_poly + (1.0 - ph) * kAirK;
+  // Kokkos device-resident cell thermal property evaluation (rho_poly, cp, k, beta) on FVMState Views.
+  copy_vec_to_view(T, state_.T);
+  copy_vec_to_view(p, state_.p);
+  copy_vec_to_view(phi, state_.phi);
+  {
+    const auto mat = material_;
+    const Real rho_air = config_.rho_air;
+    auto T_v = state_.T;
+    auto p_v = state_.p;
+    auto phi_v = state_.phi;
+    auto cp_v = dev_.cp_cell;
+    auto k_v = dev_.k_cell;
+    auto beta_v = dev_.beta_poly;
+    Kokkos::parallel_for(
+        "fvm::energy_cell_props", n, KOKKOS_LAMBDA(const Index c) {
+          const Real ph = Kokkos::fmin(Kokkos::fmax(phi_v(c), 0.0), 1.0);
+          const Real Tc = T_v(c);
+          const Real pc = p_v(c);
+          const Real rho_poly = mat.density(Tc, pc);
+          const Real cp_poly = mat.cp(Tc);
+          const Real k_poly = mat.thermal_conductivity(Tc);
+          const Real rho_mix = Kokkos::fmax(ph * rho_poly + (1.0 - ph) * rho_air, 1e-6);
+          cp_v(c) = (ph * rho_poly * cp_poly + (1.0 - ph) * rho_air * kAirCp) / rho_mix;
+          k_v(c) = ph * k_poly + (1.0 - ph) * kAirK;
+          beta_v(c) = include_compression_heating ? mat.thermal_expansion_beta(Tc, pc) : 0.0;
+        });
+    Kokkos::fence();
+    copy_view_to_vec(dev_.cp_cell, cp_cell);
+    copy_view_to_vec(dev_.k_cell, k_cell);
+    if (include_compression_heating) {
+      copy_view_to_vec(dev_.beta_poly, beta_cell);
+    }
   }
 
   std::vector<Real> vals(static_cast<size_t>(sparsity_.nnz), 0.0);
@@ -1048,10 +1494,9 @@ void FillPackSolver::solve_energy_equation(
       rhs_c += Vc * ph * eta_poly[c] * gamma_dot[c] * gamma_dot[c];
     }
     if (include_compression_heating && dt > 0.0 && ph > 1e-4) {
-      const Real beta = material_.thermal_expansion_beta(T[c], p[c]);
       const Real dpdt = (p[c] - p_old[c]) / dt;
       const Real u_gradp = ux[c] * grad_p[c].x + uy[c] * grad_p[c].y + uz[c] * grad_p[c].z;
-      rhs_c += Vc * ph * beta * T[c] * (dpdt + u_gradp);
+      rhs_c += Vc * ph * beta_cell[c] * T[c] * (dpdt + u_gradp);
     }
 
     vals[sparsity_.diag_pos[c]] += diag;
@@ -1167,15 +1612,23 @@ void FillPackSolver::solve_energy_equation(
     solve_linear_system(A, rhs, T, is_sym, config_.energy_rel_tol, false);
   }
 
-  // Clamp unphysical excursions and update frozen-layer mask.
-  for (Index c = 0; c < n; ++c) {
-    T[c] = std::clamp(T[c], 200.0, 1200.0);
-    if (config_.track_frozen_layer && !material_.use_power_law && phi[c] >= 0.5 &&
-        T[c] <= material_.cross_wlf.T_no_flow) {
-      frozen[c] = uint8_t{1};
-    } else {
-      frozen[c] = uint8_t{0};
-    }
+  // Kokkos device-resident temperature clamping and frozen-layer mask update on FVMState Views.
+  copy_vec_to_view(T, state_.T);
+  {
+    const bool track_frz = config_.track_frozen_layer && !material_.use_power_law;
+    const Real T_nf = material_.cross_wlf.T_no_flow;
+    auto T_v = state_.T;
+    auto phi_v = state_.phi;
+    auto frz_v = state_.frozen;
+    Kokkos::parallel_for(
+        "fvm::energy_clamp_and_freeze", n, KOKKOS_LAMBDA(const Index c) {
+          const Real Tc = Kokkos::fmin(Kokkos::fmax(T_v(c), 200.0), 1200.0);
+          T_v(c) = Tc;
+          frz_v(c) = (track_frz && phi_v(c) >= 0.5 && Tc <= T_nf) ? uint8_t{1} : uint8_t{0};
+        });
+    Kokkos::fence();
+    copy_view_to_vec(state_.T, T);
+    copy_view_to_vec(state_.frozen, frozen);
   }
 }
 
@@ -1193,7 +1646,7 @@ Real FillPackSolver::advect_vof_mules(
     std::vector<Real>& phi,
     std::vector<Real>& fill_time,
     std::vector<Vec3>& arrival_dir,
-    std::vector<Real>& weld_angle) const {
+    std::vector<Real>& weld_angle) {
   const Index n = m_.n_cells;
   const Index nf = m_.n_faces;
 
@@ -1339,14 +1792,10 @@ Real FillPackSolver::advect_vof_mules(
       }
     }
 
-    for (Index c = 0; c < n; ++c) {
-      const Real rho1 = rho_poly_old[c] + f1 * (rho_poly_new[c] - rho_poly_old[c]);
-      const Real cap = rho1 * m_.cell_vol[c] / sub_dt;
-      const Real q_plus = std::max(0.0, 1.0 - phi_low[c]) * cap;
-      const Real q_minus = std::max(0.0, phi_low[c]) * cap;
-      R_plus[c] = (P_plus[c] > 1e-30) ? std::min(1.0, q_plus / P_plus[c]) : 0.0;
-      R_minus[c] = (P_minus[c] > 1e-30) ? std::min(1.0, q_minus / P_minus[c]) : 0.0;
-    }
+    // Kokkos device-resident MULES cell limiter computation on FVMState/DeviceWorkBuffers Views.
+    mules_limiter_and_clip_device(
+        sub_dt, f1, rho_poly_old, rho_poly_new, phi_low, P_plus, P_minus, R_plus, R_minus,
+        nullptr, nullptr);
 
     // Apply limited anti-diffusive fluxes symmetrically to owner & neighbor (exact telescoping conservation!).
     std::vector<Real> anti_div(static_cast<size_t>(n), 0.0);
@@ -1365,15 +1814,10 @@ Real FillPackSolver::advect_vof_mules(
       anti_div[nei] -= lim_af;
     }
 
-    for (Index c = 0; c < n; ++c) {
-      const Real rho1 = rho_poly_old[c] + f1 * (rho_poly_new[c] - rho_poly_old[c]);
-      const Real cap = std::max(rho1 * m_.cell_vol[c], 1e-30);
-      phi[c] = phi_low[c] - (sub_dt * anti_div[c]) / cap;
-      // Guard floating-point roundoff at machine epsilon boundaries only.
-      if (phi[c] < 0.0 && phi[c] > -1e-12) phi[c] = 0.0;
-      if (phi[c] > 1.0 && phi[c] < 1.0 + 1e-12) phi[c] = 1.0;
-      phi[c] = std::clamp(phi[c], 0.0, 1.0);
-    }
+    // Kokkos device-resident MULES bounded [0, 1] clipping update directly onto state_.phi.
+    mules_limiter_and_clip_device(
+        sub_dt, f1, rho_poly_old, rho_poly_new, phi_low, P_plus, P_minus, R_plus, R_minus,
+        &anti_div, &phi);
   }
 
   // Update melt-front arrival time & weld/meld impingement angle detection.
@@ -1443,74 +1887,94 @@ void FillPackSolver::sync_state_to_device(
     const std::vector<Real>& weld_angle,
     const std::vector<uint8_t>& air_trap,
     const std::vector<Real>& mdot_f) {
-  auto copy_to_dev = [](const auto& vec, auto& view) {
-    auto h = Kokkos::create_mirror_view(view);
-    for (size_t i = 0; i < vec.size(); ++i) h(i) = vec[i];
-    Kokkos::deep_copy(view, h);
-  };
-
-  copy_to_dev(ux, state_.ux);
-  copy_to_dev(uy, state_.uy);
-  copy_to_dev(uz, state_.uz);
-  copy_to_dev(p, state_.p);
-  copy_to_dev(T, state_.T);
-  copy_to_dev(rho, state_.rho);
-  copy_to_dev(eta, state_.eta);
-  copy_to_dev(phi, state_.phi);
-  copy_to_dev(phi_old, state_.phi_old);
-  copy_to_dev(gamma_dot, state_.gamma_dot);
-  copy_to_dev(fill_time, state_.fill_time);
-  copy_to_dev(frozen, state_.frozen);
-  copy_to_dev(weld_angle, state_.weld_angle);
-  copy_to_dev(air_trap, state_.air_trap_flag);
-  copy_to_dev(mdot_f, state_.mdot_f);
+  copy_vec_to_view(ux, state_.ux);
+  copy_vec_to_view(uy, state_.uy);
+  copy_vec_to_view(uz, state_.uz);
+  copy_vec_to_view(p, state_.p);
+  copy_vec_to_view(T, state_.T);
+  copy_vec_to_view(rho, state_.rho);
+  copy_vec_to_view(eta, state_.eta);
+  copy_vec_to_view(phi, state_.phi);
+  copy_vec_to_view(phi_old, state_.phi_old);
+  copy_vec_to_view(gamma_dot, state_.gamma_dot);
+  copy_vec_to_view(fill_time, state_.fill_time);
+  copy_vec_to_view(frozen, state_.frozen);
+  copy_vec_to_view(weld_angle, state_.weld_angle);
+  copy_vec_to_view(air_trap, state_.air_trap_flag);
+  copy_vec_to_view(mdot_f, state_.mdot_f);
 }
 
 Real FillPackSolver::compute_fill_fraction() const {
-  const auto phi_h = state_.host_phi();
+  auto phi_v = state_.phi;
+  auto vol_v = mesh_.cell_vol;
   Real vol_filled = 0.0;
-  for (Index c = 0; c < m_.n_cells; ++c) {
-    vol_filled += std::clamp(phi_h[c], 0.0, 1.0) * m_.cell_vol[c];
-  }
+  Kokkos::parallel_reduce(
+      "fvm::reduce_fill_fraction", m_.n_cells,
+      KOKKOS_LAMBDA(const Index c, Real& acc) {
+        acc += Kokkos::fmin(Kokkos::fmax(phi_v(c), 0.0), 1.0) * vol_v(c);
+      },
+      vol_filled);
   return (total_volume_ > 1e-30) ? std::clamp(vol_filled / total_volume_, 0.0, 1.0) : 0.0;
 }
 
 Real FillPackSolver::compute_polymer_mass() const {
-  const auto phi_h = state_.host_phi();
-  const auto T_h = state_.host_T();
-  const auto p_h = state_.host_p();
+  auto phi_v = state_.phi;
+  auto T_v = state_.T;
+  auto p_v = state_.p;
+  auto vol_v = mesh_.cell_vol;
+  const auto mat = material_;
   Real mass = 0.0;
-  for (Index c = 0; c < m_.n_cells; ++c) {
-    mass += material_.density(T_h[c], p_h[c]) * std::clamp(phi_h[c], 0.0, 1.0) * m_.cell_vol[c];
-  }
+  Kokkos::parallel_reduce(
+      "fvm::reduce_polymer_mass", m_.n_cells,
+      KOKKOS_LAMBDA(const Index c, Real& acc) {
+        acc += mat.density(T_v(c), p_v(c)) *
+               Kokkos::fmin(Kokkos::fmax(phi_v(c), 0.0), 1.0) * vol_v(c);
+      },
+      mass);
   return mass;
 }
 
 Real FillPackSolver::compute_clamp_force() const {
-  const auto p_h = state_.host_p();
   Vec3 d = config_.clamp_direction;
   const Real dn = norm(d);
   if (dn > 1e-30) d = d / dn;
 
+  auto p_v = state_.p;
+  auto f_own = mesh_.face_owner;
+  auto f_sx = mesh_.face_sx;
+  auto f_sy = mesh_.face_sy;
+  auto f_sz = mesh_.face_sz;
+  const Index n_int = m_.n_int_faces;
+  const Index n_bnd = m_.n_faces - n_int;
+  const Real p_amb = config_.p_ambient;
+
   Real force = 0.0;
-  for (Index f = m_.n_int_faces; f < m_.n_faces; ++f) {
-    const Vec3 sf{m_.f_sx[f], m_.f_sy[f], m_.f_sz[f]};
-    const Real proj = dot(sf, d);
-    if (proj > 0.0) {
-      const Index own = m_.f_own[f];
-      const Real p_gauge = std::max(0.0, p_h[own] - config_.p_ambient);
-      force += p_gauge * proj;
-    }
-  }
+  Kokkos::parallel_reduce(
+      "fvm::reduce_clamp_force", n_bnd,
+      KOKKOS_LAMBDA(const Index bf, Real& acc) {
+        const Index f = n_int + bf;
+        const Vec3 sf{f_sx(f), f_sy(f), f_sz(f)};
+        const Real proj = dot(sf, d);
+        if (proj > 0.0) {
+          const Index own = f_own(f);
+          const Real p_gauge = Kokkos::fmax(0.0, p_v(own) - p_amb);
+          acc += p_gauge * proj;
+        }
+      },
+      force);
   return force;
 }
 
 Real FillPackSolver::compute_frozen_fraction() const {
-  const auto frz_h = state_.host_frozen();
+  auto frz_v = state_.frozen;
+  auto vol_v = mesh_.cell_vol;
   Real vol_frz = 0.0;
-  for (Index c = 0; c < m_.n_cells; ++c) {
-    if (frz_h[c]) vol_frz += m_.cell_vol[c];
-  }
+  Kokkos::parallel_reduce(
+      "fvm::reduce_frozen_fraction", m_.n_cells,
+      KOKKOS_LAMBDA(const Index c, Real& acc) {
+        if (frz_v(c)) acc += vol_v(c);
+      },
+      vol_frz);
   return (total_volume_ > 1e-30) ? (vol_frz / total_volume_) : 0.0;
 }
 
@@ -1656,15 +2120,18 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
 
   RecycledMomentumAMG mom_amg_cache;
   RecycledMomentumAMG sec_amg_cache;
-  const bool use_tangent = config_.use_cross_wlf_tangent;
+  const bool use_slip = config_.enable_wall_slip && config_.wall_slip_config.beta_s > 0.0;
+  const WallSlipModel slip_model(config_.wall_slip_config);
+  const bool use_tangent = config_.use_cross_wlf_tangent && !use_slip;
   const bool use_aa = config_.use_anderson_acceleration && config_.anderson_depth > 0 &&
-                      (!use_tangent || opts.solve_energy);
+                      (!use_tangent || opts.solve_energy) && !use_slip;
   FilteredAnderson anderson(
       config_.anderson_depth, config_.anderson_beta, config_.anderson_sin_tol,
       config_.anderson_gamma_cap);
 
   bool converged = false;
   int iter_done = 0;
+  Real max_wall_slip_u = 0.0;
 
   for (int it = 0; it < opts.max_outer_iters; ++it) {
     iter_done = it + 1;
@@ -1676,7 +2143,8 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
 
     // 1. Compute gradients, shear rate, density, and secant (+ exact 3D component-wise SPD tangent).
     compute_velocity_gradients_and_shear_rate(
-        ux, uy, uz, active_bcs, vent_open, grad_ux, grad_uy, grad_uz, gd_cell, gd_face);
+        ux, uy, uz, active_bcs, vent_open, grad_ux, grad_uy, grad_uz, gd_cell, gd_face,
+        use_slip ? &T : nullptr, use_slip ? &p : nullptr);
     compute_pressure_gradient(p, active_bcs, vent_open, grad_p);
 
     Real max_u = 0.0;
@@ -1690,40 +2158,17 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
     // retain alpha_eta viscosity relaxation only for baseline under-relaxed Picard.
     const Real omega_eta = (cold_seed || do_tangent || use_aa) ? 1.0 : config_.alpha_eta;
 
-    for (Index c = 0; c < n; ++c) {
-      rho[c] = material_.density(T[c], p[c]);
-      const Real gd_eval = cold_seed ? 100.0 : gd_cell[c];
-      const Real eta_new = material_.viscosity(gd_eval, T[c], p[c]);
-      eta_cell[c] = omega_eta * eta_new + (1.0 - omega_eta) * eta_cell[c];
-    }
+    // Kokkos device-resident per-cell Tait density & rheology evaluation over FVMState Views.
+    std::vector<Real> empty_buf;
+    evaluate_cell_thermo_rheology_device(
+        T, p, phi, gd_cell, cold_seed, omega_eta, false, true, opts.T_init, 0.0,
+        rho, rho, empty_buf, empty_buf, empty_buf, empty_buf, eta_cell, eta_cell);
 
-    for (Index f = 0; f < m_.n_int_faces; ++f) {
-      const Index own = m_.f_own[f];
-      const Index nei = m_.f_nei[f];
-      const Real g = m_.f_w[f];
-      const Real Tf = g * T[own] + (1.0 - g) * T[nei];
-      const Real pf = g * p[own] + (1.0 - g) * p[nei];
-      const Real gd_eval = cold_seed ? 100.0 : gd_face[f];
-      const Real eta_new = material_.viscosity(gd_eval, Tf, pf);
-      eta_face[f] = omega_eta * eta_new + (1.0 - omega_eta) * eta_face[f];
-      if (do_tangent && gd_eval > 1e-12) {
-        const Real inv_d = 1.0 / std::max(m_.f_dist[f], 1e-30);
-        const Real inv_gd2 = 1.0 / (gd_eval * gd_eval);
-        const Real gx = (ux[nei] - ux[own]) * inv_d;
-        const Real gy = (uy[nei] - uy[own]) * inv_d;
-        const Real gz = (uz[nei] - uz[own]) * inv_d;
-        eta_tan_x[f] = rheology_tangent_viscosity(
-            material_, gd_eval, Tf, pf, std::min(1.0, gx * gx * inv_gd2));
-        eta_tan_y[f] = rheology_tangent_viscosity(
-            material_, gd_eval, Tf, pf, std::min(1.0, gy * gy * inv_gd2));
-        eta_tan_z[f] = rheology_tangent_viscosity(
-            material_, gd_eval, Tf, pf, std::min(1.0, gz * gz * inv_gd2));
-      } else {
-        eta_tan_x[f] = eta_face[f];
-        eta_tan_y[f] = eta_face[f];
-        eta_tan_z[f] = eta_face[f];
-      }
-    }
+    // Kokkos device-resident interior-face secant & SPD directional tangent viscosity evaluation.
+    evaluate_interior_face_viscosity_device(
+        T, p, phi, gd_face, ux, uy, uz, cold_seed, omega_eta, do_tangent, false, opts.T_init, 0.0,
+        eta_face, &eta_tan_x, &eta_tan_y, &eta_tan_z);
+
     for (Index f = m_.n_int_faces; f < nf; ++f) {
       const Index own = m_.f_own[f];
       const int32_t pid = m_.f_pat[f];
@@ -1894,6 +2339,7 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
       }
     }
 
+    max_wall_slip_u = 0.0;
     for (Index f = m_.n_int_faces; f < nf; ++f) {
       const Index own = m_.f_own[f];
       const int32_t pid = m_.f_pat[f];
@@ -1908,16 +2354,36 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
       const Offset d_own = sparsity_.diag_pos[own];
 
       if (bc.type == PatchBCType::Wall) {
-        vals_x[d_own] += diff_x;
-        vals_y[d_own] += diff_y;
-        vals_z[d_own] += diff_z;
-        if (do_tangent) {
-          sec_vals_x[d_own] += diff_sec;
-          sec_vals_y[d_own] += diff_sec;
-          sec_vals_z[d_own] += diff_sec;
-          sec_flux_x[own] += diff_sec * ux[own];
-          sec_flux_y[own] += diff_sec * uy[own];
-          sec_flux_z[own] += diff_sec * uz[own];
+        if (use_slip && !cold_seed) {
+          const Real area = std::max(m_.f_area[f], 1e-30);
+          const Vec3 nhat{m_.f_sx[f] / area, m_.f_sy[f] / area, m_.f_sz[f] / area};
+          const Vec3 uc{ux[own], uy[own], uz[own]};
+          const Vec3 u_tan = uc - dot(uc, nhat) * nhat;
+          const Real Tf = bc.fixed_temp ? (0.5 * (T[own] + bc.temperature)) : T[own];
+          const auto st = slip_model.solve_wall_face_coupled(
+              material_, norm(u_tan), Tf, p[own], m_.f_dist[f], m_.f_dmag[f]);
+          max_wall_slip_u = std::max(max_wall_slip_u, st.u_slip);
+          const Real Dt = st.tangential_conductance;
+          const Real Dn = diff_sec;
+          const Real dDn = Dn - Dt;
+          vals_x[d_own] += Dt + dDn * nhat.x * nhat.x;
+          vals_y[d_own] += Dt + dDn * nhat.y * nhat.y;
+          vals_z[d_own] += Dt + dDn * nhat.z * nhat.z;
+          rhs_x[own] -= dDn * nhat.x * (nhat.y * uy[own] + nhat.z * uz[own]);
+          rhs_y[own] -= dDn * nhat.y * (nhat.x * ux[own] + nhat.z * uz[own]);
+          rhs_z[own] -= dDn * nhat.z * (nhat.x * ux[own] + nhat.y * uy[own]);
+        } else {
+          vals_x[d_own] += diff_x;
+          vals_y[d_own] += diff_y;
+          vals_z[d_own] += diff_z;
+          if (do_tangent) {
+            sec_vals_x[d_own] += diff_sec;
+            sec_vals_y[d_own] += diff_sec;
+            sec_vals_z[d_own] += diff_sec;
+            sec_flux_x[own] += diff_sec * ux[own];
+            sec_flux_y[own] += diff_sec * uy[own];
+            sec_flux_z[own] += diff_sec * uz[own];
+          }
         }
       } else if (bc.type == PatchBCType::Inlet && !bc.fixed_pressure) {
         vals_x[d_own] += diff_x;
@@ -2445,12 +2911,15 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
     }
   }
 
-  // Final consistent shear rate and viscosity evaluation.
+  // Final consistent shear rate and viscosity evaluation via Kokkos device kernels.
   compute_velocity_gradients_and_shear_rate(
-      ux, uy, uz, active_bcs, vent_open, grad_ux, grad_uy, grad_uz, gd_cell, gd_face);
-  for (Index c = 0; c < n; ++c) {
-    rho[c] = material_.density(T[c], p[c]);
-    eta_cell[c] = material_.viscosity(gd_cell[c], T[c], p[c]);
+      ux, uy, uz, active_bcs, vent_open, grad_ux, grad_uy, grad_uz, gd_cell, gd_face,
+      use_slip ? &T : nullptr, use_slip ? &p : nullptr);
+  {
+    std::vector<Real> empty_buf;
+    evaluate_cell_thermo_rheology_device(
+        T, p, phi, gd_cell, false, 1.0, false, true, opts.T_init, 0.0,
+        rho, rho, empty_buf, empty_buf, empty_buf, empty_buf, eta_cell, eta_cell);
   }
 
   sync_state_to_device(
@@ -2480,6 +2949,33 @@ FillPackResult FillPackSolver::solve_steady_slit_flow(const SteadySlitOptions& o
   res.avg_pressure = p_vol_sum / std::max(total_volume_, 1e-30);
   res.clamp_force = compute_clamp_force();
   res.frozen_fraction = compute_frozen_fraction();
+  res.max_wall_slip_velocity = max_wall_slip_u;
+
+  if (config_.enable_bagley_loss) {
+    Real q_gate = 0.0;
+    Real T_gate_num = 0.0, p_gate_num = 0.0, a_gate_sum = 0.0;
+    for (Index f = m_.n_int_faces; f < nf; ++f) {
+      const int32_t pid = m_.f_pat[f];
+      if (pid >= 0 && static_cast<size_t>(pid) < active_bcs.size() &&
+          active_bcs[pid].type == PatchBCType::Inlet) {
+        const Index own = m_.f_own[f];
+        if (mdot_f[f] < 0.0) {
+          q_gate += (-mdot_f[f]) / std::max(rho[own], 1e-30);
+        }
+        T_gate_num += T[own] * m_.f_area[f];
+        p_gate_num += p[own] * m_.f_area[f];
+        a_gate_sum += m_.f_area[f];
+      }
+    }
+    const Real T_gate = (a_gate_sum > 1e-30) ? (T_gate_num / a_gate_sum) : opts.T_init;
+    const Real p_gate = (a_gate_sum > 1e-30) ? (p_gate_num / a_gate_sum) : res.max_pressure;
+    const BagleyJunctionModel bagley(config_.bagley_config);
+    const auto bres = bagley.evaluate_gate(material_, q_gate, T_gate, p_gate);
+    res.bagley_entrance_pressure_loss = bres.dp_entrance;
+    res.nozzle_pressure_with_bagley = res.max_pressure + bres.dp_entrance;
+  } else {
+    res.nozzle_pressure_with_bagley = res.max_pressure;
+  }
   return res;
 }
 
@@ -2651,18 +3147,14 @@ FillPackResult FillPackSolver::solve_tait_cavity_packing(const TaitPackingOption
       compute_pressure_gradient(p, active_bcs, vent_open, grad_p);
 
       std::vector<Real> psi(n, 0.0);
-      for (Index c = 0; c < n; ++c) {
-        rho[c] = material_.density(T[c], p[c]);
-        psi[c] = material_.compressibility_drho_dp(T[c], p[c]);
-        eta_cell[c] = material_.viscosity(gd_cell[c], T[c], p[c]);
-      }
-      for (Index f = 0; f < m_.n_int_faces; ++f) {
-        const Index own = m_.f_own[f];
-        const Index nei = m_.f_nei[f];
-        const Real g = m_.f_w[f];
-        const Real Tf = g * T[own] + (1.0 - g) * T[nei];
-        const Real pf = g * p[own] + (1.0 - g) * p[nei];
-        eta_face[f] = material_.viscosity(gd_face[f], Tf, pf);
+      {
+        std::vector<Real> empty_buf;
+        evaluate_cell_thermo_rheology_device(
+            T, p, phi, gd_cell, false, 1.0, false, true, opts.T_init, 0.0,
+            rho, rho, psi, empty_buf, empty_buf, empty_buf, eta_cell, eta_cell);
+        evaluate_interior_face_viscosity_device(
+            T, p, phi, gd_face, ux, uy, uz, false, 1.0, false, false, opts.T_init, 0.0,
+            eta_face);
       }
       for (Index f = m_.n_int_faces; f < nf; ++f) {
         const Index own = m_.f_own[f];
@@ -2929,6 +3421,13 @@ FillPackResult FillPackSolver::solve_tait_cavity_packing(const TaitPackingOption
   res.volumetric_shrinkage = 1.0 - avg_rho / std::max(rho_amb, 1e-30);
   res.clamp_force = compute_clamp_force();
   res.frozen_fraction = compute_frozen_fraction();
+  res.nozzle_pressure_with_bagley = res.max_pressure;
+  if (config_.enable_sink_mark_prediction) {
+    const SinkMarkPredictor sink_pred(config_.sink_mark_config);
+    const auto sink_sum = sink_pred.analyze_cavity_state(mesh_, state_, material_);
+    res.max_sink_mark_depth_um = sink_sum.max_sink_depth_um;
+    res.max_sink_mark_index_pct = sink_sum.max_sink_index_pct;
+  }
   return res;
 }
 
@@ -3006,6 +3505,13 @@ FillPackResult FillPackSolver::run_fill_pack(process::ProcessController& control
   Real dt = std::clamp(config_.dt_init, config_.dt_min, config_.dt_max);
   Real cumulative_poly_inflow = 0.0;
   Real last_flow_rate = 0.0;
+  Real last_bagley_dp = 0.0;
+  Real peak_bagley_dp = 0.0;
+  Real peak_nozzle_p = p0;
+  Real max_wall_slip_u = 0.0;
+  const bool use_slip = config_.enable_wall_slip && config_.wall_slip_config.beta_s > 0.0;
+  const WallSlipModel slip_model(config_.wall_slip_config);
+  const BagleyJunctionModel bagley_model(config_.bagley_config);
   int steps = 0;
   bool converged = true;
   RecycledMomentumAMG mom_amg_cache;
@@ -3026,7 +3532,8 @@ FillPackResult FillPackSolver::run_fill_pack(process::ProcessController& control
         a_sum += m_.f_area[f];
       }
     }
-    return (a_sum > 1e-30) ? (p_sum / a_sum) : p0;
+    const Real p_cav_gate = (a_sum > 1e-30) ? (p_sum / a_sum) : p0;
+    return config_.enable_bagley_loss ? (p_cav_gate + last_bagley_dp) : p_cav_gate;
   };
   auto eval_clamp_force = [&]() -> Real {
     Vec3 d = config_.clamp_direction;
@@ -3047,6 +3554,7 @@ FillPackResult FillPackSolver::run_fill_pack(process::ProcessController& control
     // 1. Sample sensors & query real-machine ProcessController.
     const Real fill_frac = eval_fill_frac();
     const Real inj_p = eval_inj_pressure();
+    peak_nozzle_p = std::max(peak_nozzle_p, inj_p);
     const Real clamp_f = eval_clamp_force();
     Real max_T = 0.0;
     Real frz_vol = 0.0;
@@ -3188,32 +3696,19 @@ FillPackResult FillPackSolver::run_fill_pack(process::ProcessController& control
 
     for (int pimple = 0; pimple < n_pimple; ++pimple) {
       compute_velocity_gradients_and_shear_rate(
-          ux, uy, uz, active_bcs, vent_open, grad_ux, grad_uy, grad_uz, gd_cell, gd_face);
+          ux, uy, uz, active_bcs, vent_open, grad_ux, grad_uy, grad_uz, gd_cell, gd_face,
+          use_slip ? &T : nullptr, use_slip ? &p : nullptr);
       compute_pressure_gradient(p, active_bcs, vent_open, grad_p);
 
       std::vector<Real> psi_poly(n, 0.0);
-      for (Index c = 0; c < n; ++c) {
-        const Real ph = std::clamp(phi[c], 0.0, 1.0);
-        const Real T_poly = (ph >= 0.5) ? T[c] : recipe.melt_temp_K;
-        if (use_tait_comp) {
-          rho_poly[c] = material_.density(T_poly, p[c]);
-          psi_poly[c] = material_.compressibility_drho_dp(T_poly, p[c]);
-        }
-        rho_mix[c] = ph * rho_poly[c] + (1.0 - ph) * config_.rho_air;
-        const Real ep = material_.viscosity(gd_cell[c], T_poly, p[c]);
-        eta_poly[c] = ep;
-        eta_mix[c] = ph * ep + (1.0 - ph) * eta_air_eff;
-      }
-
-      for (Index f = 0; f < m_.n_int_faces; ++f) {
-        const Index own = m_.f_own[f];
-        const Index nei = m_.f_nei[f];
-        const Real g = m_.f_w[f];
-        const Real phf = std::clamp(g * phi[own] + (1.0 - g) * phi[nei], 0.0, 1.0);
-        const Real Tf = (phf >= 0.5) ? (g * T[own] + (1.0 - g) * T[nei]) : recipe.melt_temp_K;
-        const Real pf = g * p[own] + (1.0 - g) * p[nei];
-        const Real ep = material_.viscosity(gd_face[f], Tf, pf);
-        eta_face[f] = phf * ep + (1.0 - phf) * eta_air_eff;
+      {
+        std::vector<Real> empty_buf;
+        evaluate_cell_thermo_rheology_device(
+            T, p, phi, gd_cell, false, 1.0, true, use_tait_comp, recipe.melt_temp_K, eta_air_eff,
+            rho_poly, rho_mix, psi_poly, empty_buf, empty_buf, empty_buf, eta_poly, eta_mix);
+        evaluate_interior_face_viscosity_device(
+            T, p, phi, gd_face, ux, uy, uz, false, 1.0, false, true, recipe.melt_temp_K, eta_air_eff,
+            eta_face);
       }
       for (Index f = m_.n_int_faces; f < nf; ++f) {
         const Index own = m_.f_own[f];
@@ -3291,9 +3786,28 @@ FillPackResult FillPackSolver::run_fill_pack(process::ProcessController& control
         const bool closed_vent = (bc.type == PatchBCType::Vent && !vent_open[f]);
 
         if (bc.type == PatchBCType::Wall || closed_vent) {
-          vals_x[d] += diff;
-          vals_y[d] += diff;
-          vals_z[d] += diff;
+          if (use_slip && bc.type == PatchBCType::Wall && phi[own] >= 0.5) {
+            const Real area = std::max(m_.f_area[f], 1e-30);
+            const Vec3 nhat{m_.f_sx[f] / area, m_.f_sy[f] / area, m_.f_sz[f] / area};
+            const Vec3 uc{ux[own], uy[own], uz[own]};
+            const Vec3 u_tan = uc - dot(uc, nhat) * nhat;
+            const Real Tf = bc.fixed_temp ? (0.5 * (T[own] + bc.temperature)) : T[own];
+            const auto st = slip_model.solve_wall_face_coupled(
+                material_, norm(u_tan), Tf, p[own], m_.f_dist[f], m_.f_dmag[f]);
+            max_wall_slip_u = std::max(max_wall_slip_u, st.u_slip);
+            const Real Dt = st.tangential_conductance;
+            const Real dDn = diff - Dt;
+            vals_x[d] += Dt + dDn * nhat.x * nhat.x;
+            vals_y[d] += Dt + dDn * nhat.y * nhat.y;
+            vals_z[d] += Dt + dDn * nhat.z * nhat.z;
+            rhs_x[own] -= dDn * nhat.x * (nhat.y * uy[own] + nhat.z * uz[own]);
+            rhs_y[own] -= dDn * nhat.y * (nhat.x * ux[own] + nhat.z * uz[own]);
+            rhs_z[own] -= dDn * nhat.z * (nhat.x * ux[own] + nhat.y * uy[own]);
+          } else {
+            vals_x[d] += diff;
+            vals_y[d] += diff;
+            vals_z[d] += diff;
+          }
         } else if (bc.type == PatchBCType::Inlet && !bc.fixed_pressure) {
           vals_x[d] += diff;
           vals_y[d] += diff;
@@ -3556,16 +4070,29 @@ FillPackResult FillPackSolver::run_fill_pack(process::ProcessController& control
       rho_poly = rho_poly_old;
     }
 
-    // Compute volumetric flow rate entering through inlets for telemetry.
+    // Compute volumetric flow rate entering through inlets for telemetry & Bagley junction loss.
     Real q_in = 0.0;
+    Real p_gate_sum = 0.0, a_gate_sum = 0.0;
     for (Index f = m_.n_int_faces; f < nf; ++f) {
       const int32_t pid = m_.f_pat[f];
       if (pid >= 0 && static_cast<size_t>(pid) < active_bcs.size() &&
-          active_bcs[pid].type == PatchBCType::Inlet && G_f[f] < 0.0) {
-        q_in += (-G_f[f]) / std::max(rho_poly[m_.f_own[f]], 1e-30);
+          active_bcs[pid].type == PatchBCType::Inlet) {
+        const Index own = m_.f_own[f];
+        if (G_f[f] < 0.0) {
+          q_in += (-G_f[f]) / std::max(rho_poly[own], 1e-30);
+        }
+        p_gate_sum += p[own] * m_.f_area[f];
+        a_gate_sum += m_.f_area[f];
       }
     }
     last_flow_rate = q_in;
+    if (config_.enable_bagley_loss) {
+      const Real p_gate_cur = (a_gate_sum > 1e-30) ? (p_gate_sum / a_gate_sum) : p0;
+      const auto bres = bagley_model.evaluate_gate(material_, q_in, recipe.melt_temp_K, p_gate_cur);
+      last_bagley_dp = bres.dp_entrance;
+      peak_bagley_dp = std::max(peak_bagley_dp, last_bagley_dp);
+      peak_nozzle_p = std::max(peak_nozzle_p, p_gate_cur + last_bagley_dp);
+    }
 
     // 4. Implicit Energy equation (with viscous dissipation & compression heating).
     if (config_.solve_energy) {
@@ -3653,6 +4180,18 @@ FillPackResult FillPackSolver::run_fill_pack(process::ProcessController& control
   const Real avg_rho = res.mass_in_cavity / std::max(total_volume_, 1e-30);
   const Real rho_amb = material_.density(298.15, config_.p_ambient);
   res.volumetric_shrinkage = 1.0 - avg_rho / std::max(rho_amb, 1e-30);
+
+  res.bagley_entrance_pressure_loss = peak_bagley_dp;
+  res.nozzle_pressure_with_bagley =
+      config_.enable_bagley_loss ? std::max(peak_nozzle_p, res.max_pressure + peak_bagley_dp)
+                                 : res.max_pressure;
+  res.max_wall_slip_velocity = max_wall_slip_u;
+  if (config_.enable_sink_mark_prediction) {
+    const SinkMarkPredictor sink_pred(config_.sink_mark_config);
+    const auto sink_sum = sink_pred.analyze_cavity_state(mesh_, state_, material_);
+    res.max_sink_mark_depth_um = sink_sum.max_sink_depth_um;
+    res.max_sink_mark_index_pct = sink_sum.max_sink_index_pct;
+  }
   return res;
 }
 

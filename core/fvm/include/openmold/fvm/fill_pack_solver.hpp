@@ -2,6 +2,7 @@
 
 #include <openmold/common/types.hpp>
 #include <openmold/fvm/fields.hpp>
+#include <openmold/fvm/moldflow_physics.hpp>
 #include <openmold/linalg/sparse_matrix.hpp>
 #include <openmold/materials/opms.hpp>
 #include <openmold/mesh/mesh.hpp>
@@ -92,6 +93,16 @@ struct FillPackConfig {
   Real T_init{333.15};
   Real p_init{101325.0};
   Real phi_init{0.0};
+
+  // Optional Moldflow parity physics models (disabled by default for Phase 1 compatibility)
+  bool enable_bagley_loss{false};
+  BagleyJunctionConfig bagley_config{};
+
+  bool enable_wall_slip{false};
+  WallSlipConfig wall_slip_config{};
+
+  bool enable_sink_mark_prediction{false};
+  SinkMarkConfig sink_mark_config{};
 };
 
 /// Options for Tier-1 steady slit Poiseuille & Brinkman viscous-heating verification.
@@ -144,6 +155,13 @@ struct FillPackResult {
   Real frozen_fraction{0.0};
   Index num_weld_cells{0};
   Index num_air_trap_cells{0};
+
+  // Moldflow parity physics diagnostics
+  Real bagley_entrance_pressure_loss{0.0};  // Gate viscoelastic contraction loss [Pa]
+  Real nozzle_pressure_with_bagley{0.0};    // Cavity max pressure + Bagley loss [Pa]
+  Real max_wall_slip_velocity{0.0};         // Peak Navier-Mooney wall slip velocity [m/s]
+  Real max_sink_mark_depth_um{0.0};         // Predicted peak show-surface sink mark depth [um]
+  Real max_sink_mark_index_pct{0.0};        // Predicted peak show-surface sink mark index [%]
 };
 
 /**
@@ -152,8 +170,10 @@ struct FillPackResult {
  *
  * Implements:
  * - WLSQ velocity/pressure/temperature gradient reconstruction with symmetry & wall handling
+ * - Kokkos device-resident cell/face rheology, 2-domain Tait pvT, shear-rate, & MULES clipping kernels
  * - Generalized Newtonian viscosity (Cross-WLF, Power-Law, Castro-Macosko) & 2-domain Tait pvT
  * - Implicit viscous momentum equations with Rhie-Chow pressure-velocity interpolation
+ * - Optional Bagley/Cogswell gate entrance loss, Navier-Mooney wall slip, & Sink Mark depth predictor
  * - Unified compressible/incompressible pressure-correction equation (AnisotropicAMG + PCG / FGMRES)
  * - Bounded compressive MULES/HRIC algebraic VOF advection with exact mass conservation
  * - Implicit Energy equation with viscous shear heating, compression heating, & frozen-layer tracking
@@ -198,7 +218,7 @@ class FillPackSolver {
   /// Full transient 3D Filling -> V/P Switchover -> Packing simulation driven by ProcessController.
   FillPackResult run_fill_pack(process::ProcessController& controller);
 
-  // --- Diagnostic Helpers ---
+  // --- Diagnostic Helpers (Kokkos device parallel_reduce on FVMState Views) ---
   Real compute_fill_fraction() const;
   Real compute_polymer_mass() const;
   Real compute_clamp_force() const;
@@ -233,9 +253,105 @@ class FillPackSolver {
     std::vector<Real> f_dist, f_w;
   };
 
+  /// Persistent Kokkos Device scratch Views for zero-allocation GPU/OpenMP hot loops.
+  struct DeviceWorkBuffers {
+    // Cell thermo-physical & rheology properties
+    View1D<Real> rho_poly;
+    View1D<Real> psi_poly;
+    View1D<Real> beta_poly;
+    View1D<Real> cp_cell;
+    View1D<Real> k_cell;
+    View1D<Real> eta_poly;
+
+    // Velocity gradient & face shear-rate / viscosity buffers
+    View1D<Vec3> grad_ux;
+    View1D<Vec3> grad_uy;
+    View1D<Vec3> grad_uz;
+    View1D<Real> gd_face;
+    View1D<Real> eta_face;
+    View1D<Real> eta_tan_x;
+    View1D<Real> eta_tan_y;
+    View1D<Real> eta_tan_z;
+
+    // MULES/VOF bounded clipping & limiter Views
+    View1D<Real> phi_low;
+    View1D<Real> P_plus;
+    View1D<Real> P_minus;
+    View1D<Real> R_plus;
+    View1D<Real> R_minus;
+    View1D<Real> anti_div;
+    View1D<Real> rho_poly_old;
+    View1D<Real> rho_poly_new;
+
+    void allocate(Index n_cells, Index n_faces);
+  };
+
   // Internal solver building blocks
   void build_mesh_cache_and_sparsity();
   linalg::CSRMatrix<Real> make_csr(const std::vector<Real>& vals) const;
+
+  // Kokkos device-resident hot-loop kernels over FVMState Views
+  void evaluate_cell_thermo_rheology_device(
+      const std::vector<Real>& T,
+      const std::vector<Real>& p,
+      const std::vector<Real>& phi,
+      const std::vector<Real>& gd_cell,
+      bool cold_seed,
+      Real omega_eta,
+      bool multiphase_blend,
+      bool update_rho_poly,
+      Real T_melt_ref,
+      Real eta_air_eff,
+      std::vector<Real>& rho_poly,
+      std::vector<Real>& rho_mix,
+      std::vector<Real>& psi_poly,
+      std::vector<Real>& beta_poly,
+      std::vector<Real>& cp_cell,
+      std::vector<Real>& k_cell,
+      std::vector<Real>& eta_poly,
+      std::vector<Real>& eta_mix);
+
+  void evaluate_interior_face_viscosity_device(
+      const std::vector<Real>& T,
+      const std::vector<Real>& p,
+      const std::vector<Real>& phi,
+      const std::vector<Real>& gd_face,
+      const std::vector<Real>& ux,
+      const std::vector<Real>& uy,
+      const std::vector<Real>& uz,
+      bool cold_seed,
+      Real omega_eta,
+      bool do_tangent,
+      bool multiphase_blend,
+      Real T_melt_ref,
+      Real eta_air_eff,
+      std::vector<Real>& eta_face,
+      std::vector<Real>* eta_tan_x = nullptr,
+      std::vector<Real>* eta_tan_y = nullptr,
+      std::vector<Real>* eta_tan_z = nullptr);
+
+  void compute_cell_and_interior_shear_rate_device(
+      const std::vector<Real>& ux,
+      const std::vector<Real>& uy,
+      const std::vector<Real>& uz,
+      const std::vector<Vec3>& grad_ux,
+      const std::vector<Vec3>& grad_uy,
+      const std::vector<Vec3>& grad_uz,
+      std::vector<Real>& gamma_dot_cell,
+      std::vector<Real>& gamma_dot_face);
+
+  void mules_limiter_and_clip_device(
+      Real sub_dt,
+      Real f1,
+      const std::vector<Real>& rho_poly_old,
+      const std::vector<Real>& rho_poly_new,
+      const std::vector<Real>& phi_low,
+      const std::vector<Real>& P_plus,
+      const std::vector<Real>& P_minus,
+      std::vector<Real>& R_plus,
+      std::vector<Real>& R_minus,
+      const std::vector<Real>* anti_div,
+      std::vector<Real>* phi_out);
 
   // WLSQ gradient computation for scalar fields with configurable boundary treatment
   enum class GradBCType : uint8_t { ZeroGradSkip = 0, MirrorZeroGrad = 1, Dirichlet = 2 };
@@ -255,7 +371,9 @@ class FillPackSolver {
       std::vector<Vec3>& grad_uy,
       std::vector<Vec3>& grad_uz,
       std::vector<Real>& gamma_dot_cell,
-      std::vector<Real>& gamma_dot_face) const;
+      std::vector<Real>& gamma_dot_face,
+      const std::vector<Real>* T_for_slip = nullptr,
+      const std::vector<Real>* p_for_slip = nullptr);
 
   void compute_pressure_gradient(
       const std::vector<Real>& p,
@@ -296,7 +414,7 @@ class FillPackSolver {
       const std::vector<Real>& gamma_dot,
       const std::vector<Real>& T_old,
       std::vector<Real>& T,
-      std::vector<uint8_t>& frozen) const;
+      std::vector<uint8_t>& frozen);
 
   // Bounded compressive MULES/HRIC VOF advection with exact polymer mass conservation
   Real advect_vof_mules(
@@ -313,7 +431,7 @@ class FillPackSolver {
       std::vector<Real>& phi,
       std::vector<Real>& fill_time,
       std::vector<Vec3>& arrival_dir,
-      std::vector<Real>& weld_angle) const;
+      std::vector<Real>& weld_angle);
 
   void sync_state_to_device(
       const std::vector<Real>& ux,
@@ -340,6 +458,7 @@ class FillPackSolver {
 
   HostMeshCache m_;
   PrecomputedSparsity sparsity_;
+  DeviceWorkBuffers dev_;
   Real total_volume_{0.0};
 };
 
