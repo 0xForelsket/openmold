@@ -197,6 +197,27 @@ target_link_libraries(openmold_specialty PUBLIC
   openmold_materials
 )
 
+add_library(openmold_pipeline STATIC
+  core/pipeline/src/mold_pipeline.cpp
+)
+target_include_directories(openmold_pipeline PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/pipeline/include
+)
+target_link_libraries(openmold_pipeline PUBLIC
+  openmold_common
+  openmold_mesh
+  openmold_linalg
+  openmold_io
+  openmold_materials
+  openmold_process
+  openmold_fvm
+  openmold_runners
+  openmold_cooling
+  openmold_fibers
+  openmold_fem
+  openmold_specialty
+)
+
 # --- Python SDK (nanobind, BSD-3-Clause) ---
 if(OPENMOLD_ENABLE_PYTHON)
   find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
@@ -225,6 +246,7 @@ if(OPENMOLD_ENABLE_PYTHON)
     openmold_fibers
     openmold_fem
     openmold_specialty
+    openmold_pipeline
   )
   set_target_properties(_openmold_core PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python/openmold"
@@ -392,4 +414,17 @@ if(OPENMOLD_BUILD_TESTS)
     Catch2::Catch2
   )
   catch_discover_tests(openmold_parity_cad_tests)
+
+  add_executable(openmold_tier3_tests
+    vv/tier3/test_main.cpp
+    vv/tier3/test_tier3_benchmarks.cpp
+  )
+  target_compile_definitions(openmold_tier3_tests PRIVATE
+    OPENMOLD_EXTERNAL_TEST_MAIN
+  )
+  target_link_libraries(openmold_tier3_tests PRIVATE
+    openmold_pipeline
+    Catch2::Catch2
+  )
+  catch_discover_tests(openmold_tier3_tests)
 endif()

@@ -31,6 +31,7 @@
 #include <openmold/mesh/mesh.hpp>
 #include <openmold/mesher/blm_mesher.hpp>
 #include <openmold/mesher/external_importers.hpp>
+#include <openmold/pipeline/mold_pipeline.hpp>
 #include <openmold/process/controller.hpp>
 #include <openmold/runners/runner_solver.hpp>
 #include <openmold/specialty/gas_assist.hpp>
@@ -2085,4 +2086,194 @@ NB_MODULE(_openmold_core, m) {
           nb::arg("polymer_mat"),
           nb::arg("cfg"),
           nb::arg("state"));
+
+  // =========================================================================
+  // Unified End-to-End Coupled MoldSimulationPipeline (F+P+C+W)
+  // =========================================================================
+  nb::enum_<pipeline::CoolingEngineMode>(m, "CoolingEngineMode")
+      .value("None_", pipeline::CoolingEngineMode::None)
+      .value("CHT", pipeline::CoolingEngineMode::CHT)
+      .value("BEM", pipeline::CoolingEngineMode::BEM);
+
+  nb::enum_<pipeline::KineticsMode>(m, "KineticsMode")
+      .value("None_", pipeline::KineticsMode::None)
+      .value("SemiCrystallineNakamura", pipeline::KineticsMode::SemiCrystallineNakamura)
+      .value("ThermosetKamalSourour", pipeline::KineticsMode::ThermosetKamalSourour);
+
+  nb::enum_<pipeline::WarpageFidelity>(m, "WarpageFidelity")
+      .value("ModeA_LinearThermoElastic", pipeline::WarpageFidelity::ModeA_LinearThermoElastic)
+      .value("ModeB_ViscoelasticNonlinear", pipeline::WarpageFidelity::ModeB_ViscoelasticNonlinear);
+
+  nb::class_<pipeline::RunnerCouplingConfig>(m, "RunnerCouplingConfig")
+      .def(nb::init<>())
+      .def_rw("enabled", &pipeline::RunnerCouplingConfig::enabled)
+      .def_rw("network", &pipeline::RunnerCouplingConfig::network)
+      .def_rw("solver_config", &pipeline::RunnerCouplingConfig::solver_config)
+      .def_rw("inlet_vol_flow_m3s", &pipeline::RunnerCouplingConfig::inlet_vol_flow_m3s)
+      .def_rw("packing_pressure_Pa", &pipeline::RunnerCouplingConfig::packing_pressure_Pa)
+      .def_rw("gate_freeze_dt_s", &pipeline::RunnerCouplingConfig::gate_freeze_dt_s)
+      .def_rw("max_packing_freeze_time_s", &pipeline::RunnerCouplingConfig::max_packing_freeze_time_s);
+
+  nb::class_<pipeline::CoolingCouplingConfig>(m, "CoolingCouplingConfig")
+      .def(nb::init<>())
+      .def_rw("mode", &pipeline::CoolingCouplingConfig::mode)
+      .def_rw("coolant", &pipeline::CoolingCouplingConfig::coolant)
+      .def_rw("pipe_network", &pipeline::CoolingCouplingConfig::pipe_network)
+      .def_rw("mold_material", &pipeline::CoolingCouplingConfig::mold_material)
+      .def_rw("bem_opts", &pipeline::CoolingCouplingConfig::bem_opts)
+      .def_rw("multi_cycle_opts", &pipeline::CoolingCouplingConfig::multi_cycle_opts)
+      .def_rw("mold_wall_thickness_m", &pipeline::CoolingCouplingConfig::mold_wall_thickness_m)
+      .def_rw("mold_open_time_s", &pipeline::CoolingCouplingConfig::mold_open_time_s)
+      .def_rw("ambient_temp_K", &pipeline::CoolingCouplingConfig::ambient_temp_K)
+      .def_rw("ambient_htc_W_m2K", &pipeline::CoolingCouplingConfig::ambient_htc_W_m2K)
+      .def_rw("wall_contact_htc_W_m2K", &pipeline::CoolingCouplingConfig::wall_contact_htc_W_m2K)
+      .def_rw("top_coolant_temp_offset_K", &pipeline::CoolingCouplingConfig::top_coolant_temp_offset_K)
+      .def_rw("bottom_coolant_temp_offset_K", &pipeline::CoolingCouplingConfig::bottom_coolant_temp_offset_K)
+      .def_rw("coolant_flow_rate_m3s", &pipeline::CoolingCouplingConfig::coolant_flow_rate_m3s)
+      .def_rw("cooling_channel_diameter_m", &pipeline::CoolingCouplingConfig::cooling_channel_diameter_m)
+      .def_rw("wall_patch_names", &pipeline::CoolingCouplingConfig::wall_patch_names);
+
+  nb::class_<pipeline::FiberCouplingConfig>(m, "FiberCouplingConfig")
+      .def(nb::init<>())
+      .def_rw("enabled", &pipeline::FiberCouplingConfig::enabled)
+      .def_rw("orientation_params", &pipeline::FiberCouplingConfig::orientation_params)
+      .def_rw("matrix_props", &pipeline::FiberCouplingConfig::matrix_props)
+      .def_rw("fiber_props", &pipeline::FiberCouplingConfig::fiber_props)
+      .def_rw("inlet_A", &pipeline::FiberCouplingConfig::inlet_A)
+      .def_rw("advection_time_s", &pipeline::FiberCouplingConfig::advection_time_s)
+      .def_rw("min_advection_steps", &pipeline::FiberCouplingConfig::min_advection_steps)
+      .def_rw("max_advection_steps", &pipeline::FiberCouplingConfig::max_advection_steps)
+      .def_rw("cfl", &pipeline::FiberCouplingConfig::cfl)
+      .def_rw("use_local_fiber_length", &pipeline::FiberCouplingConfig::use_local_fiber_length);
+
+  nb::class_<pipeline::KineticsCouplingConfig>(m, "KineticsCouplingConfig")
+      .def(nb::init<>())
+      .def_rw("mode", &pipeline::KineticsCouplingConfig::mode)
+      .def_rw("nakamura_params", &pipeline::KineticsCouplingConfig::nakamura_params)
+      .def_rw("cryst_opts", &pipeline::KineticsCouplingConfig::cryst_opts)
+      .def_rw("kamal_params", &pipeline::KineticsCouplingConfig::kamal_params)
+      .def_rw("cure_opts", &pipeline::KineticsCouplingConfig::cure_opts)
+      .def_rw("hold_cool_time_s", &pipeline::KineticsCouplingConfig::hold_cool_time_s)
+      .def_rw("num_steps", &pipeline::KineticsCouplingConfig::num_steps);
+
+  nb::class_<pipeline::WarpageCouplingConfig>(m, "WarpageCouplingConfig")
+      .def(nb::init<>())
+      .def_rw("enabled", &pipeline::WarpageCouplingConfig::enabled)
+      .def_rw("fidelity", &pipeline::WarpageCouplingConfig::fidelity)
+      .def_rw("linear_opts", &pipeline::WarpageCouplingConfig::linear_opts)
+      .def_rw("nonlinear_opts", &pipeline::WarpageCouplingConfig::nonlinear_opts)
+      .def_rw("buckling_opts", &pipeline::WarpageCouplingConfig::buckling_opts)
+      .def_rw("compute_buckling", &pipeline::WarpageCouplingConfig::compute_buckling)
+      .def_rw("in_mold_steps", &pipeline::WarpageCouplingConfig::in_mold_steps)
+      .def_rw("T_ambient_K", &pipeline::WarpageCouplingConfig::T_ambient_K)
+      .def_rw("T_eject_K", &pipeline::WarpageCouplingConfig::T_eject_K)
+      .def_rw("matrix_E_Pa", &pipeline::WarpageCouplingConfig::matrix_E_Pa)
+      .def_rw("matrix_nu", &pipeline::WarpageCouplingConfig::matrix_nu)
+      .def_rw("matrix_cte_1_K", &pipeline::WarpageCouplingConfig::matrix_cte_1_K)
+      .def_rw("pvt_shrinkage_weight", &pipeline::WarpageCouplingConfig::pvt_shrinkage_weight)
+      .def_rw("patch_bcs", &pipeline::WarpageCouplingConfig::patch_bcs)
+      .def_rw("patch_tractions", &pipeline::WarpageCouplingConfig::patch_tractions);
+
+  nb::class_<pipeline::OutputConfig>(m, "OutputConfig")
+      .def(nb::init<>())
+      .def_rw("json_summary_path", &pipeline::OutputConfig::json_summary_path)
+      .def_rw("vtu_path", &pipeline::OutputConfig::vtu_path)
+      .def_rw("xdmf_prefix", &pipeline::OutputConfig::xdmf_prefix)
+      .def_rw("telemetry_csv_path", &pipeline::OutputConfig::telemetry_csv_path);
+
+  nb::class_<pipeline::PipelineConfig>(m, "PipelineConfig")
+      .def(nb::init<>())
+      .def_rw("case_name", &pipeline::PipelineConfig::case_name)
+      .def_rw("material", &pipeline::PipelineConfig::material)
+      .def_rw("recipe", &pipeline::PipelineConfig::recipe)
+      .def_rw("fvm_config", &pipeline::PipelineConfig::fvm_config)
+      .def_rw("patch_bcs", &pipeline::PipelineConfig::patch_bcs)
+      .def_rw("cavity_pressure_sensor_cell", &pipeline::PipelineConfig::cavity_pressure_sensor_cell)
+      .def_rw("runner", &pipeline::PipelineConfig::runner)
+      .def_rw("cooling", &pipeline::PipelineConfig::cooling)
+      .def_rw("fibers", &pipeline::PipelineConfig::fibers)
+      .def_rw("kinetics", &pipeline::PipelineConfig::kinetics)
+      .def_rw("warpage", &pipeline::PipelineConfig::warpage)
+      .def_rw("output", &pipeline::PipelineConfig::output);
+
+  nb::class_<pipeline::PipelineReport>(m, "PipelineReport")
+      .def_ro("case_name", &pipeline::PipelineReport::case_name)
+      .def_ro("converged", &pipeline::PipelineReport::converged)
+      .def_ro("runner_converged", &pipeline::PipelineReport::runner_converged)
+      .def_ro("cooling_converged", &pipeline::PipelineReport::cooling_converged)
+      .def_ro("fill_pack_converged", &pipeline::PipelineReport::fill_pack_converged)
+      .def_ro("warpage_converged", &pipeline::PipelineReport::warpage_converged)
+      .def_ro("buckling_converged", &pipeline::PipelineReport::buckling_converged)
+      .def_ro("runner_enabled", &pipeline::PipelineReport::runner_enabled)
+      .def_ro("runner_pressure_drop_Pa", &pipeline::PipelineReport::runner_pressure_drop_Pa)
+      .def_ro("gate_bulk_temp_K", &pipeline::PipelineReport::gate_bulk_temp_K)
+      .def_ro("gate_freeze_time_s", &pipeline::PipelineReport::gate_freeze_time_s)
+      .def_ro("cooling_mode", &pipeline::PipelineReport::cooling_mode)
+      .def_ro("multi_cycle_iterations", &pipeline::PipelineReport::multi_cycle_iterations)
+      .def_ro("final_mold_temp_residual_K", &pipeline::PipelineReport::final_mold_temp_residual_K)
+      .def_ro("mean_mold_wall_temp_K", &pipeline::PipelineReport::mean_mold_wall_temp_K)
+      .def_ro("min_mold_wall_temp_K", &pipeline::PipelineReport::min_mold_wall_temp_K)
+      .def_ro("max_mold_wall_temp_K", &pipeline::PipelineReport::max_mold_wall_temp_K)
+      .def_ro("mold_temp_delta_K", &pipeline::PipelineReport::mold_temp_delta_K)
+      .def_ro("coolant_total_heat_removed_W", &pipeline::PipelineReport::coolant_total_heat_removed_W)
+      .def_ro("coolant_pressure_drop_Pa", &pipeline::PipelineReport::coolant_pressure_drop_Pa)
+      .def_ro("coolant_reynolds", &pipeline::PipelineReport::coolant_reynolds)
+      .def_ro("fill_time_s", &pipeline::PipelineReport::fill_time_s)
+      .def_ro("vp_switchover_time_s", &pipeline::PipelineReport::vp_switchover_time_s)
+      .def_ro("vp_switchover_reason", &pipeline::PipelineReport::vp_switchover_reason)
+      .def_ro("total_cycle_time_s", &pipeline::PipelineReport::total_cycle_time_s)
+      .def_ro("fill_fraction", &pipeline::PipelineReport::fill_fraction)
+      .def_ro("peak_injection_pressure_Pa", &pipeline::PipelineReport::peak_injection_pressure_Pa)
+      .def_ro("avg_cavity_pressure_Pa", &pipeline::PipelineReport::avg_cavity_pressure_Pa)
+      .def_ro("max_clamp_force_N", &pipeline::PipelineReport::max_clamp_force_N)
+      .def_ro("frozen_fraction", &pipeline::PipelineReport::frozen_fraction)
+      .def_ro("volumetric_shrinkage_pct", &pipeline::PipelineReport::volumetric_shrinkage_pct)
+      .def_ro("mass_conservation_rel_error", &pipeline::PipelineReport::mass_conservation_rel_error)
+      .def_ro("num_weld_cells", &pipeline::PipelineReport::num_weld_cells)
+      .def_ro("num_air_trap_cells", &pipeline::PipelineReport::num_air_trap_cells)
+      .def_ro("fibers_enabled", &pipeline::PipelineReport::fibers_enabled)
+      .def_ro("mean_fiber_Axx", &pipeline::PipelineReport::mean_fiber_Axx)
+      .def_ro("mean_fiber_Ayy", &pipeline::PipelineReport::mean_fiber_Ayy)
+      .def_ro("mean_fiber_Azz", &pipeline::PipelineReport::mean_fiber_Azz)
+      .def_ro("kinetics_mode", &pipeline::PipelineReport::kinetics_mode)
+      .def_ro("mean_crystallinity", &pipeline::PipelineReport::mean_crystallinity)
+      .def_ro("max_crystallinity", &pipeline::PipelineReport::max_crystallinity)
+      .def_ro("mean_cure_conversion", &pipeline::PipelineReport::mean_cure_conversion)
+      .def_ro("gelled_fraction", &pipeline::PipelineReport::gelled_fraction)
+      .def_ro("warpage_enabled", &pipeline::PipelineReport::warpage_enabled)
+      .def_ro("warpage_fidelity", &pipeline::PipelineReport::warpage_fidelity)
+      .def_ro("max_warpage_x_m", &pipeline::PipelineReport::max_warpage_x_m)
+      .def_ro("max_warpage_y_m", &pipeline::PipelineReport::max_warpage_y_m)
+      .def_ro("max_warpage_z_m", &pipeline::PipelineReport::max_warpage_z_m)
+      .def_ro("max_warpage_total_m", &pipeline::PipelineReport::max_warpage_total_m)
+      .def_ro("rms_warpage_x_m", &pipeline::PipelineReport::rms_warpage_x_m)
+      .def_ro("rms_warpage_y_m", &pipeline::PipelineReport::rms_warpage_y_m)
+      .def_ro("rms_warpage_z_m", &pipeline::PipelineReport::rms_warpage_z_m)
+      .def_ro("rms_warpage_total_m", &pipeline::PipelineReport::rms_warpage_total_m)
+      .def_ro("max_von_mises_Pa", &pipeline::PipelineReport::max_von_mises_Pa)
+      .def_ro("buckling_safety_factor", &pipeline::PipelineReport::buckling_safety_factor)
+      .def_ro("fill_result", &pipeline::PipelineReport::fill_result)
+      .def_ro("warpage_result", &pipeline::PipelineReport::warpage_result)
+      .def_ro("buckling_result", &pipeline::PipelineReport::buckling_result)
+      .def("cell_T_end", [](const pipeline::PipelineReport& r) { return vec_to_numpy(r.cell_T_end); })
+      .def("cell_p_end", [](const pipeline::PipelineReport& r) { return vec_to_numpy(r.cell_p_end); })
+      .def("cell_phi_end", [](const pipeline::PipelineReport& r) { return vec_to_numpy(r.cell_phi_end); })
+      .def("cell_warp_mag", [](const pipeline::PipelineReport& r) { return vec_to_numpy(r.cell_warp_mag); })
+      .def("export_json", &pipeline::PipelineReport::export_json, nb::arg("filepath"))
+      .def("export_vtu", &pipeline::PipelineReport::export_vtu, nb::arg("filepath"), nb::arg("mesh"))
+      .def("export_xdmf", &pipeline::PipelineReport::export_xdmf, nb::arg("prefix_path"), nb::arg("mesh"))
+      .def("export_telemetry_csv", &pipeline::PipelineReport::export_telemetry_csv, nb::arg("filepath"))
+      .def("summary_string", &pipeline::PipelineReport::summary_string);
+
+  nb::class_<pipeline::MoldSimulationPipeline>(m, "MoldSimulationPipeline")
+      .def(
+          nb::init<const mesh::HybridMesh&, pipeline::PipelineConfig>(),
+          nb::arg("mesh"),
+          nb::arg("config") = pipeline::PipelineConfig{},
+          nb::keep_alive<1, 2>())
+      .def("run", &pipeline::MoldSimulationPipeline::run)
+      .def(
+          "config",
+          nb::overload_cast<>(&pipeline::MoldSimulationPipeline::config),
+          nb::rv_policy::reference_internal);
 }
