@@ -1,0 +1,108 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pvc-rigid-v1",
+    "name": "Rigid Injection-Molding PVC (PVC-U)",
+    "family": "PVC",
+    "polymer_class": "amorphous",
+    "filler": null,
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Unplasticized rigid polyvinyl chloride for pipe fittings and electrical conduit boxes."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.26,
+      "tau_star": 85000.0,
+      "D1": 600000000000.0,
+      "D2": 355.15,
+      "D3": 0.0,
+      "A1": 27.5,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 393.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 355.15,
+      "b6": 3.5e-07,
+      "b1m": 0.0007297,
+      "b2m": 4.5e-07,
+      "b3m": 210000000.0,
+      "b4m": 0.004,
+      "b1s": 0.0007297,
+      "b2s": 1.8e-07,
+      "b3s": 295000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        980.0
+      ],
+      [
+        355.15,
+        1380.0
+      ],
+      [
+        453.15,
+        1680.0
+      ],
+      [
+        483.15,
+        1760.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.16
+      ],
+      [
+        380.0,
+        0.17
+      ],
+      [
+        483.15,
+        0.16
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 3000000000.0,
+      "nu": 0.38,
+      "cte_1_K": 6.8e-05
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 355.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      453.15,
+      478.15
+    ],
+    "mold_temp_K": [
+      303.15,
+      328.15
+    ],
+    "eject_temp_K": 343.15
+  }
+}

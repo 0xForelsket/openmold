@@ -1,0 +1,108 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pei-unfilled-v1",
+    "name": "Unfilled Polyetherimide (PEI, Ultem-Class)",
+    "family": "PEI",
+    "polymer_class": "amorphous",
+    "filler": null,
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "High-Tg amorphous polyetherimide (Tg ~ 217 C) for aerospace, medical, and high-temp connectors."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.25,
+      "tau_star": 280000.0,
+      "D1": 1200000000000.0,
+      "D2": 490.15,
+      "D3": 0.0,
+      "A1": 28.5,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 523.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 490.15,
+      "b6": 3.5e-07,
+      "b1m": 0.000822,
+      "b2m": 4.8e-07,
+      "b3m": 225000000.0,
+      "b4m": 0.004,
+      "b1s": 0.000822,
+      "b2s": 1.8e-07,
+      "b3s": 320000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1120.0
+      ],
+      [
+        490.15,
+        1780.0
+      ],
+      [
+        623.15,
+        2080.0
+      ],
+      [
+        663.15,
+        2160.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.22
+      ],
+      [
+        490.15,
+        0.23
+      ],
+      [
+        663.15,
+        0.24
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 3300000000.0,
+      "nu": 0.36,
+      "cte_1_K": 5.5e-05
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 490.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      623.15,
+      663.15
+    ],
+    "mold_temp_K": [
+      408.15,
+      443.15
+    ],
+    "eject_temp_K": 468.15
+  }
+}

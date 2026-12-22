@@ -1,0 +1,108 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "tpu-95a-v1",
+    "name": "Thermoplastic Polyurethane Shore 95A (TPU 95A)",
+    "family": "TPU",
+    "polymer_class": "elastomer",
+    "filler": null,
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "High-durometer Shore 95A TPU for industrial rollers, ski boot shells, and abrasion-resistant seals."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.32,
+      "tau_star": 55000.0,
+      "D1": 480000000000.0,
+      "D2": 258.15,
+      "D3": 0.0,
+      "A1": 26.0,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 408.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 258.15,
+      "b6": 3.796e-07,
+      "b1m": 0.0008102,
+      "b2m": 6.1e-07,
+      "b3m": 165000000.0,
+      "b4m": 0.004,
+      "b1s": 0.0008102,
+      "b2s": 3.2e-07,
+      "b3s": 220000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1700.0
+      ],
+      [
+        403.15,
+        2000.0
+      ],
+      [
+        478.15,
+        2200.0
+      ],
+      [
+        498.15,
+        2280.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.23
+      ],
+      [
+        403.15,
+        0.21
+      ],
+      [
+        498.15,
+        0.195
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 65000000.0,
+      "nu": 0.46,
+      "cte_1_K": 0.00014
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 258.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      473.15,
+      498.15
+    ],
+    "mold_temp_K": [
+      308.15,
+      328.15
+    ],
+    "eject_temp_K": 343.15
+  }
+}

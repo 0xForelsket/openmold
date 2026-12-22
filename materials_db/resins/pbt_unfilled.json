@@ -1,0 +1,116 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pbt-unfilled-v1",
+    "name": "Unfilled Polybutylene Terephthalate (PBT)",
+    "family": "PBT",
+    "polymer_class": "semi_crystalline",
+    "filler": null,
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Fast-crystallizing unfilled PBT polyester for electrical switches, bobbins, and sensors."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.29,
+      "tau_star": 110000.0,
+      "D1": 160000000000.0,
+      "D2": 318.15,
+      "D3": 0.0,
+      "A1": 26.4,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 483.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 488.15,
+      "b6": 1.9e-07,
+      "b1m": 0.000883,
+      "b2m": 5.8e-07,
+      "b3m": 165000000.0,
+      "b4m": 0.0042,
+      "b1s": 0.0008185,
+      "b2s": 2.9e-07,
+      "b3s": 270000000.0,
+      "b4s": 0.0028,
+      "b7": 6.2e-05,
+      "b8": 0.056,
+      "b9": 1.5e-08
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1320.0
+      ],
+      [
+        463.15,
+        1980.0
+      ],
+      [
+        496.15,
+        2750.0
+      ],
+      [
+        523.15,
+        2100.0
+      ],
+      [
+        548.15,
+        2160.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.25
+      ],
+      [
+        488.15,
+        0.22
+      ],
+      [
+        548.15,
+        0.2
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2550000000.0,
+      "nu": 0.39,
+      "cte_1_K": 9.5e-05
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 488.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": {
+      "model": "nakamura",
+      "chi_inf": 0.42,
+      "delta_Hf_J_kg": 140000.0
+    },
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      513.15,
+      538.15
+    ],
+    "mold_temp_K": [
+      333.15,
+      363.15
+    ],
+    "eject_temp_K": 433.15
+  }
+}

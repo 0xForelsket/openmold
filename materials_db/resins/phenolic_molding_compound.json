@@ -1,0 +1,117 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "phenolic-molding-compound-v1",
+    "name": "Glass/Mineral-Filled Phenolic Molding Compound (PF)",
+    "family": "Phenolic",
+    "polymer_class": "thermoset",
+    "filler": {
+      "type": "glass_mineral_hybrid",
+      "weight_fraction": 0.55,
+      "aspect_ratio": 10.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Novolac thermoset phenolic compound with glass/mineral reinforcement for automotive brake pistons and commutators."
+  },
+  "rheology": {
+    "model": "castro_macosko",
+    "params": {
+      "n": 0.4,
+      "tau_star": 22000.0,
+      "B": 4.2e-06,
+      "Tb": 7100.0,
+      "alpha_g": 0.3,
+      "C1": 2.2,
+      "C2": 1.3
+    },
+    "eta_max_Pa_s": 10000000.0
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 433.15,
+      "b6": 2.6e-07,
+      "b1m": 0.0005923,
+      "b2m": 2.9e-07,
+      "b3m": 350000000.0,
+      "b4m": 0.0026,
+      "b1s": 0.0005923,
+      "b2s": 1.3e-07,
+      "b3s": 460000000.0,
+      "b4s": 0.0017,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1080.0
+      ],
+      [
+        413.15,
+        1320.0
+      ],
+      [
+        473.15,
+        1440.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.55
+      ],
+      [
+        413.15,
+        0.52
+      ],
+      [
+        473.15,
+        0.49
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 14000000000.0,
+      "nu": 0.28,
+      "cte_1_K": 2.4e-05
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 433.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": {
+      "model": "kamal_sourour",
+      "A1_1_s": 20000.0,
+      "E1_J_mol": 61000.0,
+      "A2_1_s": 2800000.0,
+      "E2_J_mol": 67000.0,
+      "m": 0.8,
+      "n": 1.5,
+      "H_tot_J_kg": 115000.0,
+      "cure_shrinkage": 0.007
+    }
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      363.15,
+      383.15
+    ],
+    "mold_temp_K": [
+      433.15,
+      458.15
+    ],
+    "eject_temp_K": 448.15
+  }
+}

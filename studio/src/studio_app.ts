@@ -143,6 +143,13 @@ export class OpenMoldStudioApp {
       this.renderSelectedMaterialCard();
     });
 
+    const filterInput = document.getElementById("material-filter") as HTMLInputElement | null;
+    if (filterInput) {
+      filterInput.addEventListener("input", () => {
+        this.populateMaterialSelect(filterInput.value);
+      });
+    }
+
     this.getEl<HTMLSelectElement>("field-select").addEventListener("change", () => {
       this.applyActiveFieldToViewport();
     });
@@ -174,9 +181,17 @@ export class OpenMoldStudioApp {
     try {
       const res = await fetch(`${this.daemonBaseUrl}/health`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const health = (await res.json()) as { materials_loaded: number; version: string };
+      const health = (await res.json()) as {
+        materials_loaded: number;
+        version: string;
+        openmold_core_available?: boolean;
+        kokkos_backend?: string;
+      };
       this.daemonOnline = true;
-      pill.textContent = `Online v${health.version}`;
+      const backendTag = health.openmold_core_available
+        ? `Kokkos ${health.kokkos_backend ?? "Core"}`
+        : "Python";
+      pill.textContent = `Online v${health.version} (${backendTag}, ${health.materials_loaded} resins)`;
       pill.className = "status-pill status-online";
       await this.fetchMaterials();
     } catch {
@@ -222,14 +237,24 @@ export class OpenMoldStudioApp {
     this.populateMaterialSelect();
   }
 
-  private populateMaterialSelect(): void {
+  private populateMaterialSelect(query = ""): void {
     const select = this.getEl<HTMLSelectElement>("material-select");
+    const prev = select.value;
+    const q = query.trim().toLowerCase();
+    const filtered = q
+      ? this.materials.filter((m) =>
+          `${m.id} ${m.family} ${m.name} ${m.polymer_class} ${m.filler?.type ?? ""}`.toLowerCase().includes(q)
+        )
+      : this.materials;
     select.innerHTML = "";
-    for (const mat of this.materials) {
+    for (const mat of filtered) {
       const opt = document.createElement("option");
       opt.value = mat.id;
       opt.textContent = `${mat.family} — ${mat.name}`;
       select.appendChild(opt);
+    }
+    if (prev && filtered.some((m) => m.id === prev)) {
+      select.value = prev;
     }
     this.renderSelectedMaterialCard();
   }

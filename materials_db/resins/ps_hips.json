@@ -1,0 +1,108 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "ps-hips-v1",
+    "name": "High-Impact Polystyrene (HIPS)",
+    "family": "HIPS",
+    "polymer_class": "amorphous",
+    "filler": null,
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Rubber-modified high-impact polystyrene for appliance liners and consumer housings."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.24,
+      "tau_star": 24000.0,
+      "D1": 180000000000.0,
+      "D2": 369.15,
+      "D3": 0.0,
+      "A1": 25.6,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 405.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 369.15,
+      "b6": 5.395e-07,
+      "b1m": 0.000974,
+      "b2m": 6e-07,
+      "b3m": 145000000.0,
+      "b4m": 0.004,
+      "b1s": 0.000974,
+      "b2s": 2.4e-07,
+      "b3s": 212000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1340.0
+      ],
+      [
+        369.15,
+        1860.0
+      ],
+      [
+        483.15,
+        2150.0
+      ],
+      [
+        518.15,
+        2260.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.16
+      ],
+      [
+        400.0,
+        0.165
+      ],
+      [
+        518.15,
+        0.17
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2100000000.0,
+      "nu": 0.37,
+      "cte_1_K": 8.8e-05
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 369.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      473.15,
+      513.15
+    ],
+    "mold_temp_K": [
+      303.15,
+      333.15
+    ],
+    "eject_temp_K": 350.15
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pp-td40-v1",
+    "name": "40% Talc-Filled Polypropylene (PP-TD40)",
+    "family": "PP",
+    "polymer_class": "semi_crystalline",
+    "filler": {
+      "type": "talc",
+      "weight_fraction": 0.4,
+      "aspect_ratio": 12.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "40 wt% talc-filled PP for high-stiffness, low-shrinkage under-hood and appliance structural parts."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.25,
+      "tau_star": 31000.0,
+      "D1": 4200000000000.0,
+      "D2": 263.15,
+      "D3": 0.0,
+      "A1": 28.0,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 418.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 414.15,
+      "b6": 2.1e-07,
+      "b1m": 0.0009011,
+      "b2m": 6.4e-07,
+      "b3m": 160000000.0,
+      "b4m": 0.0042,
+      "b1s": 0.0008501,
+      "b2s": 3.2e-07,
+      "b3s": 240000000.0,
+      "b4s": 0.0028,
+      "b7": 4.9e-05,
+      "b8": 0.052,
+      "b9": 1.5e-08
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1450.0
+      ],
+      [
+        398.15,
+        1950.0
+      ],
+      [
+        430.15,
+        2550.0
+      ],
+      [
+        468.15,
+        2100.0
+      ],
+      [
+        523.15,
+        2180.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.4
+      ],
+      [
+        413.15,
+        0.34
+      ],
+      [
+        523.15,
+        0.3
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 3800000000.0,
+      "nu": 0.37,
+      "cte_1_K": 5.2e-05
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 414.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": {
+      "model": "nakamura",
+      "chi_inf": 0.48,
+      "delta_Hf_J_kg": 66000.0
+    },
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      483.15,
+      523.15
+    ],
+    "mold_temp_K": [
+      313.15,
+      338.15
+    ],
+    "eject_temp_K": 373.15
+  }
+}

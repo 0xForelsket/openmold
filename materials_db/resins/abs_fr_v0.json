@@ -1,0 +1,112 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "abs-fr-v0-v1",
+    "name": "Flame-Retardant ABS (UL94 V-0)",
+    "family": "ABS",
+    "polymer_class": "amorphous",
+    "filler": {
+      "type": "flame_retardant_additive",
+      "weight_fraction": 0.14,
+      "aspect_ratio": 1.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Halogen-free flame-retardant UL94 V-0 ABS for electrical housings."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.27,
+      "tau_star": 52000.0,
+      "D1": 180000000000.0,
+      "D2": 368.15,
+      "D3": 0.0,
+      "A1": 25.8,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 408.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 368.15,
+      "b6": 3.9e-07,
+      "b1m": 0.0008636,
+      "b2m": 5.6e-07,
+      "b3m": 178000000.0,
+      "b4m": 0.004,
+      "b1s": 0.0008636,
+      "b2s": 2.3e-07,
+      "b3s": 245000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1320.0
+      ],
+      [
+        368.15,
+        1740.0
+      ],
+      [
+        493.15,
+        2020.0
+      ],
+      [
+        523.15,
+        2100.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.21
+      ],
+      [
+        400.0,
+        0.21
+      ],
+      [
+        523.15,
+        0.19
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2550000000.0,
+      "nu": 0.38,
+      "cte_1_K": 8e-05
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 368.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      478.15,
+      508.15
+    ],
+    "mold_temp_K": [
+      323.15,
+      348.15
+    ],
+    "eject_temp_K": 358.15
+  }
+}

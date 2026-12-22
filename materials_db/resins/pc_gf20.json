@@ -1,0 +1,118 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pc-gf20-v1",
+    "name": "20% Glass Fiber Reinforced Polycarbonate",
+    "family": "PC",
+    "polymer_class": "amorphous",
+    "filler": {
+      "type": "short_glass_fiber",
+      "weight_fraction": 0.2,
+      "aspect_ratio": 24.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "20 wt% short glass fiber reinforced polycarbonate for structural housings and brackets."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.24,
+      "tau_star": 265000.0,
+      "D1": 900000000000.0,
+      "D2": 424.15,
+      "D3": 0.0,
+      "A1": 28.0,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 461.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 424.15,
+      "b6": 3.5e-07,
+      "b1m": 0.0007596,
+      "b2m": 4.4e-07,
+      "b3m": 230000000.0,
+      "b4m": 0.004,
+      "b1s": 0.0007596,
+      "b2s": 1.5e-07,
+      "b3s": 320000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1120.0
+      ],
+      [
+        424.15,
+        1510.0
+      ],
+      [
+        573.15,
+        1850.0
+      ],
+      [
+        603.15,
+        1910.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.26
+      ],
+      [
+        450.0,
+        0.27
+      ],
+      [
+        603.15,
+        0.27
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2400000000.0,
+      "nu": 0.38,
+      "cte_1_K": 6.5e-05
+    },
+    "fiber": {
+      "E1_Pa": 72000000000.0,
+      "E2_Pa": 72000000000.0,
+      "nu12": 0.22,
+      "cte1_1_K": 5e-06,
+      "cte2_1_K": 5e-06
+    },
+    "viscoelastic_prony": {
+      "T_ref_K": 424.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      568.15,
+      603.15
+    ],
+    "mold_temp_K": [
+      363.15,
+      393.15
+    ],
+    "eject_temp_K": 411.15
+  }
+}

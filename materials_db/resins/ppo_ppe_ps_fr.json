@@ -1,0 +1,112 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "ppe-ps-fr-v1",
+    "name": "Modified Polyphenylene Ether Blend (PPE/PS, Noryl-Class FR)",
+    "family": "PPE/PS",
+    "polymer_class": "amorphous",
+    "filler": {
+      "type": "flame_retardant_additive",
+      "weight_fraction": 0.1,
+      "aspect_ratio": 1.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Low-moisture, flame-retardant amorphous PPE/PS blend for EV battery cell frames and photovoltaic junction boxes."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.25,
+      "tau_star": 140000.0,
+      "D1": 600000000000.0,
+      "D2": 413.15,
+      "D3": 0.0,
+      "A1": 27.4,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 448.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 413.15,
+      "b6": 4.056e-07,
+      "b1m": 0.0009344,
+      "b2m": 5.7e-07,
+      "b3m": 178000000.0,
+      "b4m": 0.004,
+      "b1s": 0.0009344,
+      "b2s": 2.2e-07,
+      "b3s": 255000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1290.0
+      ],
+      [
+        413.15,
+        1780.0
+      ],
+      [
+        543.15,
+        2120.0
+      ],
+      [
+        573.15,
+        2200.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.21
+      ],
+      [
+        420.0,
+        0.22
+      ],
+      [
+        573.15,
+        0.2
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2500000000.0,
+      "nu": 0.38,
+      "cte_1_K": 6.5e-05
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 413.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      543.15,
+      578.15
+    ],
+    "mold_temp_K": [
+      353.15,
+      383.15
+    ],
+    "eject_temp_K": 398.15
+  }
+}

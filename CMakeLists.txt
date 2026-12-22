@@ -256,6 +256,11 @@ if(OPENMOLD_ENABLE_PYTHON)
     ${CMAKE_BINARY_DIR}/python/openmold/__init__.py
     COPYONLY
   )
+  configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/openmold/cli.py
+    ${CMAKE_BINARY_DIR}/python/openmold/cli.py
+    COPYONLY
+  )
   foreach(_mat_py __init__.py opms_validator.py curve_fitter.py udb_importer.py)
     configure_file(
       ${CMAKE_CURRENT_SOURCE_DIR}/python/openmold/materials/${_mat_py}

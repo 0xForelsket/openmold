@@ -1,0 +1,76 @@
+[build-system]
+requires = ["scikit-build-core>=0.9", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "openmold"
+version = "0.6.0"
+description = "OpenMold — GPU-portable 3D injection molding simulation core (Fill, Pack, Cool, Warp), OPMS material suite, CLI, and live telemetry daemon"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "OpenMold Contributors" }]
+keywords = [
+  "injection-molding",
+  "cae",
+  "cfd",
+  "fvm",
+  "fem",
+  "kokkos",
+  "polymer-rheology",
+  "warpage",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Manufacturing",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: C++",
+  "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+  "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+server = [
+  "fastapi>=0.110",
+  "uvicorn>=0.28",
+  "pydantic>=2.0",
+]
+yaml = [
+  "PyYAML>=6.0",
+]
+dev = [
+  "pytest>=8.0",
+  "httpx>=0.27",
+  "PyYAML>=6.0",
+]
+
+[project.scripts]
+openmold = "openmold.cli:main"
+openmold-fit = "openmold.materials.curve_fitter:main"
+openmold-validate-opms = "openmold.materials.opms_validator:main"
+openmold-import-udb = "openmold.materials.udb_importer:main"
+openmold-server = "openmold.cli:serve_main"
+
+[tool.scikit-build]
+cmake.version = ">=3.24"
+cmake.build-type = "Release"
+wheel.packages = ["python/openmold"]
+sdist.include = [
+  "CMakeLists.txt",
+  "CMakePresets.json",
+  "cmake/**",
+  "core/**",
+  "cad/**",
+  "mesher/**",
+  "python/**",
+  "materials_db/**",
+  "server/**",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["vv"]
+addopts = "-ra"

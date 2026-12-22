@@ -1,0 +1,126 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pp-lgf30-v1",
+    "name": "30% Long Glass Fiber Polypropylene (PP-LGF30)",
+    "family": "PP",
+    "polymer_class": "semi_crystalline",
+    "filler": {
+      "type": "long_glass_fiber",
+      "weight_fraction": 0.3,
+      "aspect_ratio": 80.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "30 wt% pultruded long glass fiber PP (high aspect ratio) for automotive door modules and instrument carriers."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.24,
+      "tau_star": 45000.0,
+      "D1": 5500000000000.0,
+      "D2": 263.15,
+      "D3": 0.0,
+      "A1": 28.4,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 418.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 413.15,
+      "b6": 2.2e-07,
+      "b1m": 0.000977,
+      "b2m": 6.6e-07,
+      "b3m": 155000000.0,
+      "b4m": 0.0042,
+      "b1s": 0.0009229,
+      "b2s": 3.3e-07,
+      "b3s": 240000000.0,
+      "b4s": 0.0028,
+      "b7": 5.2e-05,
+      "b8": 0.052,
+      "b9": 1.5e-08
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1510.0
+      ],
+      [
+        398.15,
+        2040.0
+      ],
+      [
+        430.15,
+        2650.0
+      ],
+      [
+        468.15,
+        2170.0
+      ],
+      [
+        533.15,
+        2250.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.32
+      ],
+      [
+        413.15,
+        0.28
+      ],
+      [
+        533.15,
+        0.24
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 1600000000.0,
+      "nu": 0.4,
+      "cte_1_K": 0.000105
+    },
+    "fiber": {
+      "E1_Pa": 72000000000.0,
+      "E2_Pa": 72000000000.0,
+      "nu12": 0.22,
+      "cte1_1_K": 5e-06,
+      "cte2_1_K": 5e-06
+    },
+    "viscoelastic_prony": {
+      "T_ref_K": 413.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": {
+      "model": "nakamura",
+      "chi_inf": 0.46,
+      "delta_Hf_J_kg": 74000.0
+    },
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      493.15,
+      533.15
+    ],
+    "mold_temp_K": [
+      318.15,
+      348.15
+    ],
+    "eject_temp_K": 378.15
+  }
+}

@@ -1,0 +1,108 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "tpu-85a-v1",
+    "name": "Thermoplastic Polyurethane Shore 85A (TPU 85A)",
+    "family": "TPU",
+    "polymer_class": "elastomer",
+    "filler": null,
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Soft ester/ether-based Shore 85A thermoplastic polyurethane for overmolded grips, seals, and wear parts."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.34,
+      "tau_star": 45000.0,
+      "D1": 350000000000.0,
+      "D2": 248.15,
+      "D3": 0.0,
+      "A1": 25.5,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 398.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 248.15,
+      "b6": 4.106e-07,
+      "b1m": 0.0008228,
+      "b2m": 6.4e-07,
+      "b3m": 155000000.0,
+      "b4m": 0.004,
+      "b1s": 0.0008228,
+      "b2s": 3.5e-07,
+      "b3s": 205000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1750.0
+      ],
+      [
+        393.15,
+        2050.0
+      ],
+      [
+        473.15,
+        2250.0
+      ],
+      [
+        493.15,
+        2320.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.22
+      ],
+      [
+        393.15,
+        0.2
+      ],
+      [
+        493.15,
+        0.19
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 28000000.0,
+      "nu": 0.47,
+      "cte_1_K": 0.00016
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 248.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      463.15,
+      488.15
+    ],
+    "mold_temp_K": [
+      303.15,
+      323.15
+    ],
+    "eject_temp_K": 333.15
+  }
+}

@@ -1,0 +1,116 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pp-impact-copolymer-v1",
+    "name": "Impact Copolymer Polypropylene (PP-B)",
+    "family": "PP",
+    "polymer_class": "semi_crystalline",
+    "filler": null,
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Ethylene-propylene impact block copolymer for automotive bumpers and heavy-duty containers."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.28,
+      "tau_star": 24000.0,
+      "D1": 2000000000000.0,
+      "D2": 263.15,
+      "D3": 0.0,
+      "A1": 27.2,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 408.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 403.15,
+      "b6": 2.4e-07,
+      "b1m": 0.001237,
+      "b2m": 9.3e-07,
+      "b3m": 112000000.0,
+      "b4m": 0.0042,
+      "b1s": 0.001158,
+      "b2s": 4.7e-07,
+      "b3s": 170000000.0,
+      "b4s": 0.0028,
+      "b7": 7.6e-05,
+      "b8": 0.052,
+      "b9": 1.56e-08
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1880.0
+      ],
+      [
+        388.15,
+        2450.0
+      ],
+      [
+        423.15,
+        3250.0
+      ],
+      [
+        463.15,
+        2650.0
+      ],
+      [
+        523.15,
+        2750.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.21
+      ],
+      [
+        408.15,
+        0.18
+      ],
+      [
+        523.15,
+        0.155
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 1250000000.0,
+      "nu": 0.42,
+      "cte_1_K": 0.00012
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 403.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": {
+      "model": "nakamura",
+      "chi_inf": 0.44,
+      "delta_Hf_J_kg": 92000.0
+    },
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      473.15,
+      513.15
+    ],
+    "mold_temp_K": [
+      303.15,
+      323.15
+    ],
+    "eject_temp_K": 358.15
+  }
+}

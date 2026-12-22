@@ -1,0 +1,118 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pc-gf30-v1",
+    "name": "30% Glass Fiber Reinforced Polycarbonate",
+    "family": "PC",
+    "polymer_class": "amorphous",
+    "filler": {
+      "type": "short_glass_fiber",
+      "weight_fraction": 0.3,
+      "aspect_ratio": 25.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "30 wt% short glass fiber reinforced polycarbonate for high-stiffness precision parts."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.25,
+      "tau_star": 240000.0,
+      "D1": 1300000000000.0,
+      "D2": 425.15,
+      "D3": 0.0,
+      "A1": 28.5,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 463.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 425.15,
+      "b6": 3.4e-07,
+      "b1m": 0.0007158,
+      "b2m": 3.9e-07,
+      "b3m": 255000000.0,
+      "b4m": 0.004,
+      "b1s": 0.0007158,
+      "b2s": 1.3e-07,
+      "b3s": 350000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1080.0
+      ],
+      [
+        425.15,
+        1440.0
+      ],
+      [
+        583.15,
+        1760.0
+      ],
+      [
+        608.15,
+        1820.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.29
+      ],
+      [
+        450.0,
+        0.3
+      ],
+      [
+        608.15,
+        0.29
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2400000000.0,
+      "nu": 0.38,
+      "cte_1_K": 6.5e-05
+    },
+    "fiber": {
+      "E1_Pa": 72000000000.0,
+      "E2_Pa": 72000000000.0,
+      "nu12": 0.22,
+      "cte1_1_K": 5e-06,
+      "cte2_1_K": 5e-06
+    },
+    "viscoelastic_prony": {
+      "T_ref_K": 425.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      573.15,
+      608.15
+    ],
+    "mold_temp_K": [
+      368.15,
+      398.15
+    ],
+    "eject_temp_K": 413.15
+  }
+}

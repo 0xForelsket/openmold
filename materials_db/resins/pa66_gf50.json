@@ -1,0 +1,126 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pa66-gf50-v1",
+    "name": "50% Glass Fiber Reinforced PA66",
+    "family": "PA66",
+    "polymer_class": "semi_crystalline",
+    "filler": {
+      "type": "short_glass_fiber",
+      "weight_fraction": 0.5,
+      "aspect_ratio": 25.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "50 wt% glass fiber reinforced PA66 for die-cast aluminum structural replacements."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.25,
+      "tau_star": 94000.0,
+      "D1": 195000000000.0,
+      "D2": 324.15,
+      "D3": 0.0,
+      "A1": 27.2,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 521.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 530.15,
+      "b6": 1.7e-07,
+      "b1m": 0.0007321,
+      "b2m": 4.6e-07,
+      "b3m": 205000000.0,
+      "b4m": 0.0042,
+      "b1s": 0.0006926,
+      "b2s": 2.4e-07,
+      "b3s": 350000000.0,
+      "b4s": 0.0028,
+      "b7": 3.8e-05,
+      "b8": 0.055,
+      "b9": 1.2e-08
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1290.0
+      ],
+      [
+        505.15,
+        1840.0
+      ],
+      [
+        533.15,
+        2320.0
+      ],
+      [
+        563.15,
+        1920.0
+      ],
+      [
+        593.15,
+        1970.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.37
+      ],
+      [
+        530.15,
+        0.32
+      ],
+      [
+        593.15,
+        0.29
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2800000000.0,
+      "nu": 0.39,
+      "cte_1_K": 8.5e-05
+    },
+    "fiber": {
+      "E1_Pa": 72000000000.0,
+      "E2_Pa": 72000000000.0,
+      "nu12": 0.22,
+      "cte1_1_K": 5e-06,
+      "cte2_1_K": 5e-06
+    },
+    "viscoelastic_prony": {
+      "T_ref_K": 530.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": {
+      "model": "nakamura",
+      "chi_inf": 0.35,
+      "delta_Hf_J_kg": 100000.0
+    },
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      563.15,
+      593.15
+    ],
+    "mold_temp_K": [
+      363.15,
+      393.15
+    ],
+    "eject_temp_K": 473.15
+  }
+}

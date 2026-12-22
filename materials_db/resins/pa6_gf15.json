@@ -1,0 +1,126 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pa6-gf15-v1",
+    "name": "15% Glass Fiber Reinforced PA6",
+    "family": "PA6",
+    "polymer_class": "semi_crystalline",
+    "filler": {
+      "type": "short_glass_fiber",
+      "weight_fraction": 0.15,
+      "aspect_ratio": 24.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "15 wt% short glass fiber reinforced Polyamide 6 for power tool housings and automotive clips."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.29,
+      "tau_star": 88000.0,
+      "D1": 105000000000.0,
+      "D2": 320.15,
+      "D3": 0.0,
+      "A1": 26.2,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 486.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 490.15,
+      "b6": 1.85e-07,
+      "b1m": 0.0009376,
+      "b2m": 6e-07,
+      "b3m": 165000000.0,
+      "b4m": 0.0042,
+      "b1s": 0.0008731,
+      "b2s": 3.3e-07,
+      "b3s": 275000000.0,
+      "b4s": 0.0028,
+      "b7": 6.2e-05,
+      "b8": 0.055,
+      "b9": 1.3e-08
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1540.0
+      ],
+      [
+        468.15,
+        2240.0
+      ],
+      [
+        495.15,
+        3020.0
+      ],
+      [
+        528.15,
+        2380.0
+      ],
+      [
+        558.15,
+        2440.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.28
+      ],
+      [
+        490.15,
+        0.24
+      ],
+      [
+        558.15,
+        0.22
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2600000000.0,
+      "nu": 0.39,
+      "cte_1_K": 9e-05
+    },
+    "fiber": {
+      "E1_Pa": 72000000000.0,
+      "E2_Pa": 72000000000.0,
+      "nu12": 0.22,
+      "cte1_1_K": 5e-06,
+      "cte2_1_K": 5e-06
+    },
+    "viscoelastic_prony": {
+      "T_ref_K": 490.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": {
+      "model": "nakamura",
+      "chi_inf": 0.35,
+      "delta_Hf_J_kg": 158000.0
+    },
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      518.15,
+      553.15
+    ],
+    "mold_temp_K": [
+      348.15,
+      373.15
+    ],
+    "eject_temp_K": 433.15
+  }
+}

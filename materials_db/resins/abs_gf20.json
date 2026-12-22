@@ -1,0 +1,118 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "abs-gf20-v1",
+    "name": "20% Glass Fiber Reinforced ABS (ABS-GF20)",
+    "family": "ABS",
+    "polymer_class": "amorphous",
+    "filler": {
+      "type": "short_glass_fiber",
+      "weight_fraction": 0.2,
+      "aspect_ratio": 24.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "20 wt% short glass fiber reinforced ABS for stiff instrument bezels and structural housings."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.27,
+      "tau_star": 58000.0,
+      "D1": 280000000000.0,
+      "D2": 374.15,
+      "D3": 0.0,
+      "A1": 26.2,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 418.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 374.15,
+      "b6": 3.952e-07,
+      "b1m": 0.0008591,
+      "b2m": 5e-07,
+      "b3m": 195000000.0,
+      "b4m": 0.004,
+      "b1s": 0.0008591,
+      "b2s": 2e-07,
+      "b3s": 275000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1290.0
+      ],
+      [
+        374.15,
+        1680.0
+      ],
+      [
+        513.15,
+        1950.0
+      ],
+      [
+        543.15,
+        2030.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.24
+      ],
+      [
+        400.0,
+        0.25
+      ],
+      [
+        543.15,
+        0.23
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2300000000.0,
+      "nu": 0.39,
+      "cte_1_K": 8.8e-05
+    },
+    "fiber": {
+      "E1_Pa": 72000000000.0,
+      "E2_Pa": 72000000000.0,
+      "nu12": 0.22,
+      "cte1_1_K": 5e-06,
+      "cte2_1_K": 5e-06
+    },
+    "viscoelastic_prony": {
+      "T_ref_K": 374.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      503.15,
+      538.15
+    ],
+    "mold_temp_K": [
+      333.15,
+      358.15
+    ],
+    "eject_temp_K": 368.15
+  }
+}

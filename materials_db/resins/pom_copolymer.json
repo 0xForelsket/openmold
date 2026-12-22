@@ -1,0 +1,116 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pom-copolymer-v1",
+    "name": "Acetal Copolymer (POM-C)",
+    "family": "POM",
+    "polymer_class": "semi_crystalline",
+    "filler": null,
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Thermally stable polyoxymethylene copolymer for fuel sender modules and precision clips."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.3,
+      "tau_star": 115000.0,
+      "D1": 380000000000.0,
+      "D2": 223.15,
+      "D3": 0.0,
+      "A1": 27.2,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 430.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 435.15,
+      "b6": 2.1e-07,
+      "b1m": 0.0008397,
+      "b2m": 6.5e-07,
+      "b3m": 170000000.0,
+      "b4m": 0.0042,
+      "b1s": 0.0007544,
+      "b2s": 3.3e-07,
+      "b3s": 285000000.0,
+      "b4s": 0.0028,
+      "b7": 8.2e-05,
+      "b8": 0.06,
+      "b9": 1.7e-08
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1470.0
+      ],
+      [
+        418.15,
+        2220.0
+      ],
+      [
+        440.15,
+        3450.0
+      ],
+      [
+        468.15,
+        2150.0
+      ],
+      [
+        498.15,
+        2220.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.3
+      ],
+      [
+        435.15,
+        0.23
+      ],
+      [
+        498.15,
+        0.2
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2800000000.0,
+      "nu": 0.38,
+      "cte_1_K": 0.00011
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 435.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": {
+      "model": "nakamura",
+      "chi_inf": 0.66,
+      "delta_Hf_J_kg": 185000.0
+    },
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      463.15,
+      488.15
+    ],
+    "mold_temp_K": [
+      343.15,
+      373.15
+    ],
+    "eject_temp_K": 408.15
+  }
+}

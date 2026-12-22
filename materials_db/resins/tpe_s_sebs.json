@@ -1,0 +1,108 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "tpe-s-sebs-v1",
+    "name": "Styrenic Thermoplastic Elastomer (TPE-S / SEBS 70A)",
+    "family": "TPE-S",
+    "polymer_class": "elastomer",
+    "filler": null,
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Soft-touch SEBS styrenic TPE Shore 70A for two-shot overmolding onto PP and ABS substrates."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.26,
+      "tau_star": 18000.0,
+      "D1": 220000000000.0,
+      "D2": 238.15,
+      "D3": 0.0,
+      "A1": 25.0,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 383.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 238.15,
+      "b6": 5.994e-07,
+      "b1m": 0.0010147,
+      "b2m": 7.8e-07,
+      "b3m": 130000000.0,
+      "b4m": 0.004,
+      "b1s": 0.0010147,
+      "b2s": 4.5e-07,
+      "b3s": 180000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1950.0
+      ],
+      [
+        393.15,
+        2250.0
+      ],
+      [
+        473.15,
+        2480.0
+      ],
+      [
+        503.15,
+        2560.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.18
+      ],
+      [
+        393.15,
+        0.17
+      ],
+      [
+        503.15,
+        0.16
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 12000000.0,
+      "nu": 0.48,
+      "cte_1_K": 0.00018
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 238.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      463.15,
+      498.15
+    ],
+    "mold_temp_K": [
+      298.15,
+      318.15
+    ],
+    "eject_temp_K": 328.15
+  }
+}

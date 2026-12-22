@@ -1,0 +1,117 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "silicone-lsr-70a-v1",
+    "name": "Liquid Silicone Rubber Shore 70A (LSR 70A)",
+    "family": "LSR",
+    "polymer_class": "elastomer",
+    "filler": {
+      "type": "fumed_silica",
+      "weight_fraction": 0.35,
+      "aspect_ratio": 1.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "High-durometer Shore 70A Liquid Silicone Rubber for automotive connector seals and gaskets."
+  },
+  "rheology": {
+    "model": "castro_macosko",
+    "params": {
+      "n": 0.44,
+      "tau_star": 14000.0,
+      "B": 0.00026,
+      "Tb": 4350.0,
+      "alpha_g": 0.33,
+      "C1": 2.0,
+      "C2": 1.1
+    },
+    "eta_max_Pa_s": 10000000.0
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 200.15,
+      "b6": 5.065e-07,
+      "b1m": 0.0008219,
+      "b2m": 7.1e-07,
+      "b3m": 128000000.0,
+      "b4m": 0.003,
+      "b1s": 0.0008219,
+      "b2s": 4.1e-07,
+      "b3s": 172000000.0,
+      "b4s": 0.0019,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        293.15,
+        1380.0
+      ],
+      [
+        373.15,
+        1490.0
+      ],
+      [
+        453.15,
+        1590.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        293.15,
+        0.24
+      ],
+      [
+        373.15,
+        0.23
+      ],
+      [
+        453.15,
+        0.22
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 5500000.0,
+      "nu": 0.485,
+      "cte_1_K": 0.00024
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 200.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": {
+      "model": "kamal_sourour",
+      "A1_1_s": 750000.0,
+      "E1_J_mol": 64000.0,
+      "A2_1_s": 20000000.0,
+      "E2_J_mol": 68000.0,
+      "m": 0.92,
+      "n": 1.48,
+      "H_tot_J_kg": 32000.0,
+      "cure_shrinkage": 0.004
+    }
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      293.15,
+      303.15
+    ],
+    "mold_temp_K": [
+      413.15,
+      453.15
+    ],
+    "eject_temp_K": 433.15
+  }
+}

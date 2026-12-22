@@ -1,0 +1,117 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "epoxy-emc-high-filler-v1",
+    "name": "High-Filler Low-Warpage Epoxy EMC (86% Silica)",
+    "family": "Epoxy-EMC",
+    "polymer_class": "thermoset",
+    "filler": {
+      "type": "fused_silica",
+      "weight_fraction": 0.86,
+      "aspect_ratio": 1.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "86 wt% fused-silica filled low-CTE epoxy molding compound for BGA/QFN IC package encapsulation."
+  },
+  "rheology": {
+    "model": "castro_macosko",
+    "params": {
+      "n": 0.42,
+      "tau_star": 16000.0,
+      "B": 2.4e-06,
+      "Tb": 7400.0,
+      "alpha_g": 0.28,
+      "C1": 2.3,
+      "C2": 1.4
+    },
+    "eta_max_Pa_s": 10000000.0
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 418.15,
+      "b6": 2.5e-07,
+      "b1m": 0.0005222,
+      "b2m": 2.2e-07,
+      "b3m": 420000000.0,
+      "b4m": 0.0024,
+      "b1s": 0.0005222,
+      "b2s": 1e-07,
+      "b3s": 540000000.0,
+      "b4s": 0.0015,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        880.0
+      ],
+      [
+        418.15,
+        1050.0
+      ],
+      [
+        473.15,
+        1140.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.96
+      ],
+      [
+        418.15,
+        0.92
+      ],
+      [
+        473.15,
+        0.88
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 24500000000.0,
+      "nu": 0.23,
+      "cte_1_K": 1e-05
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 418.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": {
+      "model": "kamal_sourour",
+      "A1_1_s": 14000.0,
+      "E1_J_mol": 59000.0,
+      "A2_1_s": 4200000.0,
+      "E2_J_mol": 66000.0,
+      "m": 0.85,
+      "n": 1.55,
+      "H_tot_J_kg": 48000.0,
+      "cure_shrinkage": 0.0045
+    }
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      353.15,
+      373.15
+    ],
+    "mold_temp_K": [
+      443.15,
+      458.15
+    ],
+    "eject_temp_K": 448.15
+  }
+}

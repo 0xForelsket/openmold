@@ -1,0 +1,112 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pc-abs-fr-v1",
+    "name": "Flame-Retardant PC/ABS (UL94 V-0)",
+    "family": "PC/ABS",
+    "polymer_class": "amorphous",
+    "filler": {
+      "type": "flame_retardant_additive",
+      "weight_fraction": 0.12,
+      "aspect_ratio": 1.0
+    },
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "Phosphorus-based halogen-free FR PC/ABS for thin-wall IT/server and EV battery enclosures."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.25,
+      "tau_star": 95000.0,
+      "D1": 190000000000.0,
+      "D2": 388.15,
+      "D3": 0.0,
+      "A1": 25.8,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 425.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 388.15,
+      "b6": 3.9e-07,
+      "b1m": 0.0008583,
+      "b2m": 5.4e-07,
+      "b3m": 188000000.0,
+      "b4m": 0.004,
+      "b1s": 0.0008583,
+      "b2s": 2e-07,
+      "b3s": 265000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1280.0
+      ],
+      [
+        388.15,
+        1700.0
+      ],
+      [
+        523.15,
+        2020.0
+      ],
+      [
+        553.15,
+        2090.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.22
+      ],
+      [
+        420.0,
+        0.22
+      ],
+      [
+        553.15,
+        0.21
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2650000000.0,
+      "nu": 0.38,
+      "cte_1_K": 7e-05
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 388.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      513.15,
+      548.15
+    ],
+    "mold_temp_K": [
+      333.15,
+      358.15
+    ],
+    "eject_temp_K": 373.15
+  }
+}

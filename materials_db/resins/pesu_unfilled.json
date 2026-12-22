@@ -1,0 +1,108 @@
+{
+  "schema_version": "opms.v1",
+  "metadata": {
+    "id": "pesu-unfilled-v1",
+    "name": "Unfilled Polyethersulfone (PESU)",
+    "family": "PESU",
+    "polymer_class": "amorphous",
+    "filler": null,
+    "source": "literature-benchmark",
+    "validation_status": "verified",
+    "notes": "High-temperature amorphous polyethersulfone (Tg ~ 225 C) for aerospace and medical manifolds."
+  },
+  "rheology": {
+    "model": "cross_wlf",
+    "params": {
+      "n": 0.25,
+      "tau_star": 270000.0,
+      "D1": 1400000000000.0,
+      "D2": 498.15,
+      "D3": 0.0,
+      "A1": 28.6,
+      "A2_tilde": 51.6
+    },
+    "eta_max_Pa_s": 10000000.0,
+    "no_flow_temp_K": 528.15
+  },
+  "pvt": {
+    "model": "modified_tait_2domain",
+    "params": {
+      "b5": 498.15,
+      "b6": 3.5e-07,
+      "b1m": 0.0007639,
+      "b2m": 4.6e-07,
+      "b3m": 230000000.0,
+      "b4m": 0.004,
+      "b1s": 0.0007639,
+      "b2s": 1.7e-07,
+      "b3s": 325000000.0,
+      "b4s": 0.0024,
+      "b7": 0.0,
+      "b8": 0.0,
+      "b9": 0.0
+    }
+  },
+  "thermal": {
+    "cp_table_J_kgK": [
+      [
+        300.0,
+        1100.0
+      ],
+      [
+        498.15,
+        1740.0
+      ],
+      [
+        633.15,
+        2040.0
+      ],
+      [
+        663.15,
+        2110.0
+      ]
+    ],
+    "k_table_W_mK": [
+      [
+        300.0,
+        0.18
+      ],
+      [
+        498.15,
+        0.2
+      ],
+      [
+        663.15,
+        0.21
+      ]
+    ]
+  },
+  "mechanics": {
+    "matrix": {
+      "E_Pa": 2700000000.0,
+      "nu": 0.39,
+      "cte_1_K": 5.5e-05
+    },
+    "fiber": null,
+    "viscoelastic_prony": {
+      "T_ref_K": 498.15,
+      "C1": 17.44,
+      "C2": 51.6,
+      "branches": []
+    }
+  },
+  "kinetics": {
+    "crystallization": null,
+    "cure": null
+  },
+  "processing_window": {
+    "melt_temp_K": [
+      623.15,
+      663.15
+    ],
+    "mold_temp_K": [
+      413.15,
+      448.15
+    ],
+    "eject_temp_K": 473.15
+  }
+}

@@ -56,6 +56,7 @@ export interface TelemetryPoint {
 export interface TelemetryFrame extends TelemetryPoint {
   type: "telemetry" | "completed" | "error" | "cancelled";
   job_id: string;
+  solver_backend?: string;
   total_steps: number;
   progress_pct: number;
   surface_fields?: {
@@ -70,6 +71,7 @@ export interface TelemetryFrame extends TelemetryPoint {
 }
 
 export interface JobSummary {
+  solver_backend?: string;
   fill_time_s: number;
   cycle_time_s: number;
   peak_pressure_MPa: number;
@@ -86,6 +88,8 @@ export interface JobResultsResponse {
   job_id: string;
   name: string;
   material_id: string;
+  solver_backend?: string;
+  cpp_solver_metrics?: Record<string, unknown>;
   gate_nodes: number[];
   gate_positions: number[][];
   mesh: SurfaceMeshData;
