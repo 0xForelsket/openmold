@@ -346,7 +346,8 @@ class CoreTetrahedralizer {
       const cad::SurfaceMesh& inner_surface,
       bool seed_medial_points,
       std::vector<Vec3>& output_points,
-      std::vector<RawTet>& output_tets) {
+      std::vector<RawTet>& output_tets,
+      bool enable_post_quality_opt = true) {
     const Index n_surf_v = inner_surface.num_vertices();
     const Index n_surf_t = inner_surface.num_triangles();
     const auto& sverts = inner_surface.vertices();
@@ -422,14 +423,16 @@ class CoreTetrahedralizer {
       }
     }
 
-    // Precompute average outward normal per surface edge for adaptive flanking Steiner recovery.
+    // Precompute average outward normal and fallback perpendicular normal per surface edge.
     std::unordered_map<Edge2Key, Vec3, Edge2KeyHash> edge_out_normal;
+    std::unordered_map<Edge2Key, Vec3, Edge2KeyHash> edge_first_normal;
     for (Index ti = 0; ti < n_surf_t; ++ti) {
       const auto& t = stris[ti];
       const Vec3 n = inner_surface.triangle_normal(ti);
-      edge_out_normal[Edge2Key(t.v0, t.v1)] += n;
-      edge_out_normal[Edge2Key(t.v1, t.v2)] += n;
-      edge_out_normal[Edge2Key(t.v2, t.v0)] += n;
+      for (const Edge2Key& ek : {Edge2Key(t.v0, t.v1), Edge2Key(t.v1, t.v2), Edge2Key(t.v2, t.v0)}) {
+        edge_out_normal[ek] += n;
+        if (!edge_first_normal.count(ek)) edge_first_normal[ek] = n;
+      }
     }
     inner_surface.build_bvh();
     const auto tri_h_inner = inner_surface.estimate_wall_thickness_triangles();
@@ -444,45 +447,78 @@ class CoreTetrahedralizer {
       }
     }
 
-    // Step 1 & 2: Recover all missing boundary edges & faces without splitting any boundary edge.
-    // If coplanar opposing-wall diagonals block a flip (common on thin-wall plates/ribs),
-    // insert a local pair of flanking Steiner points strictly inward/outward of the missing
-    // edge/face to break the coplanar wall and make the flip cavity strictly convex.
-    recover_boundary_edges(req_edges, req_edge_set);
-    recover_boundary_faces(req_faces);
-
-    for (int refine = 0; refine < 4; ++refine) {
-      std::vector<Edge2Key> still_miss_e;
-      for (const auto& ek : req_edges) {
-        if (!edge_exists(ek.a, ek.b)) still_miss_e.push_back(ek);
+    auto collect_missing = [&](std::vector<Edge2Key>& miss_e_out,
+                               std::vector<Index>& miss_f_out) {
+      std::unordered_set<Edge2Key, Edge2KeyHash> pe;
+      std::unordered_set<Face3Key, Face3KeyHash> pf;
+      pe.reserve(tets_.size() * 4);
+      pf.reserve(tets_.size() * 3);
+      static constexpr std::array<std::pair<int, int>, 6> kE = {{
+          {0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}}};
+      for (const auto& t : tets_) {
+        if (!t.alive) continue;
+        for (const auto& [i, j] : kE) pe.insert(Edge2Key(t.v[i], t.v[j]));
+        for (int f = 0; f < 4; ++f) {
+          const auto& tri = kTetFaceOpp[f];
+          pf.insert(Face3Key(t.v[tri[0]], t.v[tri[1]], t.v[tri[2]]));
+        }
       }
-      std::vector<Index> still_miss_f;
+      miss_e_out.clear();
+      for (const auto& ek : req_edges) {
+        if (!pe.count(ek)) miss_e_out.push_back(ek);
+      }
+      miss_f_out.clear();
       for (Index ti = 0; ti < n_surf_t; ++ti) {
         const auto& rf = req_faces[ti];
-        if (!face_exists(rf[0], rf[1], rf[2])) still_miss_f.push_back(ti);
+        if (!pf.count(Face3Key(rf[0], rf[1], rf[2]))) miss_f_out.push_back(ti);
       }
+    };
+
+    // Step 1 & 2: Recover all missing boundary edges & faces without splitting any boundary edge.
+    // Adaptive flanking Steiner recovery breaks coplanar diagonals across thin walls, ribs, and bosses.
+    recover_boundary_edges(req_edges, req_edge_set);
+    recover_boundary_faces(req_faces, req_edge_set);
+
+    static constexpr std::array<Real, 6> kFlankFracs = {0.35, 0.22, 0.14, 0.08, 0.04, 0.015};
+    std::vector<Edge2Key> still_miss_e;
+    std::vector<Index> still_miss_f;
+    for (int refine = 0; refine < 6; ++refine) {
+      collect_missing(still_miss_e, still_miss_f);
       if (still_miss_e.empty() && still_miss_f.empty()) break;
 
-      const Real frac = (refine == 0) ? 0.35 : (refine == 1 ? 0.20 : 0.12);
+      const Real frac = kFlankFracs[static_cast<size_t>(refine)];
+      const bool multi_pt = (refine >= 3 && still_miss_e.size() <= 40);
       for (const auto& ek : still_miss_e) {
         Vec3 n_out = edge_out_normal[ek];
-        const Real nl = norm(n_out);
-        if (nl < 1e-12) continue;
-        n_out = n_out / nl;
-        const Vec3 mid = 0.5 * (pts_orig_[ek.a] + pts_orig_[ek.b]);
-        Real h = edge_local_h.count(ek) ? edge_local_h[ek] : (0.1 * scale_);
-        const Real d_in = std::min(frac * h, 0.15 * norm(pts_orig_[ek.b] - pts_orig_[ek.a]));
-        const Real d_out = d_in;
-
-        const Vec3 p_in = mid - d_in * n_out;
-        if (inner_surface.point_inside(p_in)) {
-          const Index vid = add_steiner_point(to_norm_ld(p_in));
-          insert_vertex_bw(vid, /*respect_locked=*/false);
+        Real nl = norm(n_out);
+        const Vec3 evec = pts_orig_[ek.b] - pts_orig_[ek.a];
+        const Real elen = norm(evec);
+        if (elen < 1e-15) continue;
+        if (nl < 1e-9) {
+          // Razor-sharp opposing-face edge: use perpendicular to edge and first face normal.
+          const Vec3 n1 = edge_first_normal[ek];
+          n_out = cross(evec / elen, n1);
+          nl = norm(n_out);
+          if (nl < 1e-9) continue;
         }
-        const Vec3 p_out = mid + d_out * n_out;
-        if (!inner_surface.point_inside(p_out)) {
-          const Index vid = add_steiner_point(to_norm_ld(p_out));
-          insert_vertex_bw(vid, /*respect_locked=*/false);
+        n_out = n_out / nl;
+        const Real h = edge_local_h.count(ek) ? edge_local_h[ek] : (0.1 * scale_);
+        const Real d = std::max(std::min(frac * h, 0.18 * elen), 1e-7 * scale_);
+
+        const std::vector<Real> ts = multi_pt ? std::vector<Real>{0.33, 0.50, 0.67}
+                                              : std::vector<Real>{0.5};
+        for (Real t_param : ts) {
+          const Vec3 base = pts_orig_[ek.a] + t_param * evec;
+          const Vec3 p_in = base - d * n_out;
+          if (inner_surface.point_inside(p_in)) {
+            const Index vid = add_steiner_point(to_norm_ld(p_in));
+            insert_vertex_bw(vid, /*respect_locked=*/false);
+          }
+          const Vec3 p_out = base + d * n_out;
+          if (!inner_surface.point_inside(p_out)) {
+            const Index vid = add_steiner_point(to_norm_ld(p_out));
+            insert_vertex_bw(vid, /*respect_locked=*/false);
+          }
         }
       }
 
@@ -491,7 +527,9 @@ class CoreTetrahedralizer {
           const Vec3 c = inner_surface.triangle_centroid(ti);
           const Vec3 n_out = inner_surface.triangle_normal(ti);
           const Real h = (tri_h_inner[ti] > 0.0) ? tri_h_inner[ti] : (0.1 * scale_);
-          const Real d = std::min(frac * h, 0.15 * std::sqrt(inner_surface.triangle_area(ti)));
+          const Real d = std::max(
+              std::min(frac * h, 0.15 * std::sqrt(std::max(inner_surface.triangle_area(ti), 1e-24))),
+              1e-7 * scale_);
           const Vec3 p_in = c - d * n_out;
           if (inner_surface.point_inside(p_in)) {
             const Index vid = add_steiner_point(to_norm_ld(p_in));
@@ -506,12 +544,12 @@ class CoreTetrahedralizer {
       }
 
       recover_boundary_edges(req_edges, req_edge_set);
-      recover_boundary_faces(req_faces);
+      recover_boundary_faces(req_faces, req_edge_set);
     }
 
-    int miss_e = 0, miss_f = 0;
-    for (const auto& ek : req_edges) if (!edge_exists(ek.a, ek.b)) ++miss_e;
-    for (const auto& rf : req_faces) if (!face_exists(rf[0], rf[1], rf[2])) ++miss_f;
+    collect_missing(still_miss_e, still_miss_f);
+    const int miss_e = static_cast<int>(still_miss_e.size());
+    const int miss_f = static_cast<int>(still_miss_f.size());
 
     if (miss_e == 0 && miss_f == 0) {
       // Step 3: Carve away exterior tets via flood-fill from super-tetrahedron vertices
@@ -553,6 +591,11 @@ class CoreTetrahedralizer {
     // Step 4: Optional interior medial-axis Steiner point insertion (strictly respecting locked faces!).
     if (seed_medial_points) {
       seed_interior_medial_points(inner_surface);
+    }
+
+    // Step 5: Post-extrusion dihedral-angle / Jacobian quality optimization on interior tets & Steiner nodes.
+    if (enable_post_quality_opt) {
+      optimize_core_tet_quality(n_surf_v, req_edge_set);
     }
 
     // Build final compacted point list (removing the 4 super-vertices) and positively oriented tets.
@@ -1269,6 +1312,7 @@ class CoreTetrahedralizer {
     const Index a = tets_[t1].v[tri[0]];
     const Index b = tets_[t1].v[tri[1]];
     const Index c = tets_[t1].v[tri[2]];
+    if (locked_faces_.count(Face3Key(a, b, c))) return false;
     const Index d = tets_[t1].v[f1];  // apex of t1
 
     Index e = -1;  // apex of t2
@@ -1325,7 +1369,7 @@ class CoreTetrahedralizer {
       if (hp && hq) ring_tets.push_back(ti);
     }
     const int k = static_cast<int>(ring_tets.size());
-    if (k < 3 || k > 16) return false;
+    if (k < 3 || k > 32) return false;
 
     // Build directed equatorial edges (a -> b) for each tet so that orient3d(p, q, a, b) > 0.
     // Walking a -> b orders the equatorial ring cyclically around directed edge p -> q!
@@ -1526,12 +1570,25 @@ class CoreTetrahedralizer {
       const std::vector<Edge2Key>& req_edges,
       const std::unordered_set<Edge2Key, Edge2KeyHash>& req_edge_set) {
     for (int pass = 0; pass < 16; ++pass) {
-      int missing_count = 0;
+      // O(T) pre-filter of currently missing edges.
+      std::unordered_set<Edge2Key, Edge2KeyHash> present_edges;
+      present_edges.reserve(tets_.size() * 4);
+      static constexpr std::array<std::pair<int, int>, 6> kAllE = {{
+          {0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}}};
+      for (const auto& t : tets_) {
+        if (!t.alive) continue;
+        for (const auto& [i, j] : kAllE) present_edges.insert(Edge2Key(t.v[i], t.v[j]));
+      }
+      std::vector<Edge2Key> todo;
+      for (const Edge2Key& ek : req_edges) {
+        if (!present_edges.count(ek)) todo.push_back(ek);
+      }
+      if (todo.empty()) break;
+
       int recovered_this_pass = 0;
 
-      for (const Edge2Key& ek : req_edges) {
+      for (const Edge2Key& ek : todo) {
         if (edge_exists(ek.a, ek.b)) continue;
-        ++missing_count;
 
         // 1. Try direct generalized k-ring diagonal swap (handles flat quads & arbitrary k >= 3!).
         if (try_swap_ring_to_edge(ek.a, ek.b, req_edge_set)) {
@@ -1543,15 +1600,11 @@ class CoreTetrahedralizer {
         for (int sub = 0; sub < 32 && !edge_exists(ek.a, ek.b); ++sub) {
           bool step_flipped = false;
 
-          // First try removing any blocking internal edge via generalized k-to-(2k-4) edge removal.
           std::unordered_set<Edge2Key, Edge2KeyHash> cand_edges;
           for (Index ti = 0; ti < static_cast<Index>(tets_.size()); ++ti) {
             if (!tets_[ti].alive) continue;
             if (!tet_intersects_open_segment(ti, ek.a, ek.b)) continue;
-            static constexpr std::array<std::pair<int, int>, 6> kE = {{
-                {0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}
-            }};
-            for (const auto& [i, j] : kE) {
+            for (const auto& [i, j] : kAllE) {
               cand_edges.insert(Edge2Key(tets_[ti].v[i], tets_[ti].v[j]));
             }
           }
@@ -1564,7 +1617,6 @@ class CoreTetrahedralizer {
           }
           if (step_flipped) continue;
 
-          // Next try 2-3 flip on any pierced internal face.
           for (Index ti = 0; ti < static_cast<Index>(tets_.size()) && !step_flipped; ++ti) {
             if (!tets_[ti].alive) continue;
             for (int f = 0; f < 4; ++f) {
@@ -1587,52 +1639,165 @@ class CoreTetrahedralizer {
           continue;
         }
 
-        // 3. Fallback: try cavity star-coning from ek.a or ek.b.
-        std::unordered_set<Index> cav;
+        // 3. George-Borouchaki star-cavity expansion from ek.a or ek.b:
+        //    Expand the pipe cavity across non-visible boundary faces (never crossing locked
+        //    already-recovered boundary faces!) until strictly star-shaped from apex, then cone!
+        std::unordered_set<Index> base_cav;
         for (Index ti = 0; ti < static_cast<Index>(tets_.size()); ++ti) {
           if (tets_[ti].alive && tet_intersects_open_segment(ti, ek.a, ek.b)) {
-            cav.insert(ti);
+            base_cav.insert(ti);
           }
         }
-        if (!cav.empty()) {
-          auto bnd = extract_cavity_boundary(cav);
+        if (!base_cav.empty()) {
+          bool recovered_star = false;
           for (Index apex : {ek.a, ek.b}) {
-            std::vector<std::array<Index, 4>> star_tets;
-            bool star_ok = true;
-            for (const auto& f : bnd) {
-              if (f[0] == apex || f[1] == apex || f[2] == apex) continue;
-              if (-orient3d_ld(pts_ld_[f[0]], pts_ld_[f[1]], pts_ld_[f[2]], pts_ld_[apex]) <= 1e-16L) {
-                star_ok = false;
+            const Index other_end = (apex == ek.a) ? ek.b : ek.a;
+            std::unordered_set<Index> cav = base_cav;
+            bool aborted = false;
+            bool star_ready = false;
+
+            for (int exp_step = 0; exp_step < 48; ++exp_step) {
+              // Ensure cavity doesn't swallow any locked face internally (check faces added).
+              Index expand_nb = -1;
+              bool all_vis = true;
+              bool other_on_bnd = false;
+
+              for (Index ct : cav) {
+                const Tet& t = tets_[ct];
+                for (int f = 0; f < 4; ++f) {
+                  const Index nb = t.nbr[f];
+                  if (nb >= 0 && cav.count(nb)) continue;
+                  const auto& tri = kTetFaceOpp[f];
+                  const Index v0 = t.v[tri[0]], v1 = t.v[tri[1]], v2 = t.v[tri[2]];
+                  if (v0 == other_end || v1 == other_end || v2 == other_end) other_on_bnd = true;
+                  if (v0 == apex || v1 == apex || v2 == apex) continue;
+                  if (-orient3d_ld(pts_ld_[v0], pts_ld_[v1], pts_ld_[v2], pts_ld_[apex]) <= 1e-16L) {
+                    all_vis = false;
+                    if (nb >= 0 && tets_[nb].alive && !locked_faces_.count(Face3Key(v0, v1, v2))) {
+                      expand_nb = nb;
+                    } else {
+                      aborted = true;
+                    }
+                    break;
+                  }
+                }
+                if (!all_vis || aborted) break;
+              }
+              if (aborted) break;
+              if (all_vis) {
+                star_ready = other_on_bnd;
                 break;
               }
-              star_tets.push_back({f[0], f[2], f[1], apex});
+              if (expand_nb < 0 || cav.size() > 96) break;
+              cav.insert(expand_nb);
             }
-            if (star_ok && !star_tets.empty()) {
-              replace_cavity_tets(cav, star_tets);
-              if (edge_exists(ek.a, ek.b)) {
+
+            if (star_ready) {
+              auto bnd = extract_cavity_boundary(cav);
+              // Verify we don't drop any existing locked_face that was inside cav.
+              bool breaks_locked = false;
+              for (Index ct : cav) {
+                const Tet& t = tets_[ct];
+                for (int f = 0; f < 4; ++f) {
+                  const Index nb = t.nbr[f];
+                  if (nb < 0 || !cav.count(nb)) continue;
+                  const auto& tri = kTetFaceOpp[f];
+                  if (locked_faces_.count(Face3Key(t.v[tri[0]], t.v[tri[1]], t.v[tri[2]]))) {
+                    breaks_locked = true;
+                    break;
+                  }
+                }
+                if (breaks_locked) break;
+              }
+              if (breaks_locked) continue;
+
+              std::vector<std::array<Index, 4>> star_tets;
+              bool star_ok = true;
+              bool creates_edge = false;
+              for (const auto& f : bnd) {
+                if (f[0] == apex || f[1] == apex || f[2] == apex) continue;
+                if (-orient3d_ld(pts_ld_[f[0]], pts_ld_[f[1]], pts_ld_[f[2]], pts_ld_[apex]) <= 1e-16L) {
+                  star_ok = false;
+                  break;
+                }
+                if (f[0] == other_end || f[1] == other_end || f[2] == other_end) creates_edge = true;
+                star_tets.push_back({f[0], f[2], f[1], apex});
+              }
+              if (star_ok && creates_edge && !star_tets.empty()) {
+                replace_cavity_tets(cav, star_tets);
                 ++recovered_this_pass;
+                recovered_star = true;
                 break;
               }
             }
           }
+          if (recovered_star) continue;
         }
       }
 
-      if (missing_count == 0 || recovered_this_pass == 0) break;
+      if (recovered_this_pass == 0) break;
     }
   }
 
-  void recover_boundary_faces(const std::vector<std::array<Index, 3>>& req_faces) {
-    for (int pass = 0; pass < 8; ++pass) {
-      int missing = 0;
+  void recover_boundary_faces(
+      const std::vector<std::array<Index, 3>>& req_faces,
+      const std::unordered_set<Edge2Key, Edge2KeyHash>& req_edge_set) {
+    for (int pass = 0; pass < 10; ++pass) {
+      // O(T) pre-filter of currently missing boundary faces.
+      std::unordered_set<Face3Key, Face3KeyHash> present_faces;
+      present_faces.reserve(tets_.size() * 3);
+      for (const auto& t : tets_) {
+        if (!t.alive) continue;
+        for (int f = 0; f < 4; ++f) {
+          const auto& tri = kTetFaceOpp[f];
+          present_faces.insert(Face3Key(t.v[tri[0]], t.v[tri[1]], t.v[tri[2]]));
+        }
+      }
+
+      std::vector<size_t> todo;
+      for (size_t fi = 0; fi < req_faces.size(); ++fi) {
+        const auto& rf = req_faces[fi];
+        if (!present_faces.count(Face3Key(rf[0], rf[1], rf[2]))) todo.push_back(fi);
+      }
+      if (todo.empty()) break;
+
       int recovered = 0;
 
-      for (const auto& rf : req_faces) {
+      for (size_t fi : todo) {
+        const auto& rf = req_faces[fi];
         const Index a = rf[0], b = rf[1], c = rf[2];
         if (face_exists(a, b, c)) continue;
-        ++missing;
 
-        // Collect all alive tets intersecting open triangle (a, b, c).
+        // Step A: Try direct k-ring edge removal on any non-required internal edge piercing (a, b, c)!
+        // Removes 3-2, 4-4, and k-ring piercing edges in O(1) without cavity splitting.
+        for (int sub = 0; sub < 16 && !face_exists(a, b, c); ++sub) {
+          std::unordered_set<Edge2Key, Edge2KeyHash> pierce_edges;
+          static constexpr std::array<std::pair<int, int>, 6> kE = {{
+              {0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}}};
+          for (Index ti = 0; ti < static_cast<Index>(tets_.size()); ++ti) {
+            if (!tets_[ti].alive) continue;
+            for (const auto& [i, j] : kE) {
+              const Index u = tets_[ti].v[i], v = tets_[ti].v[j];
+              if (segment_intersects_triangle(u, v, a, b, c)) {
+                pierce_edges.insert(Edge2Key(u, v));
+              }
+            }
+          }
+          bool flipped = false;
+          for (const Edge2Key& pe : pierce_edges) {
+            if (try_remove_edge_ring(pe.a, pe.b, req_edge_set, /*force_diag=*/false)) {
+              flipped = true;
+              break;
+            }
+          }
+          if (!flipped) break;
+        }
+        if (face_exists(a, b, c)) {
+          ++recovered;
+          continue;
+        }
+
+        // Step B: Collect all alive tets intersecting open triangle (a, b, c) and split cavity.
         std::unordered_set<Index> cav;
         for (Index ti = 0; ti < static_cast<Index>(tets_.size()); ++ti) {
           if (tets_[ti].alive && tet_intersects_open_triangle(ti, a, b, c)) {
@@ -1713,7 +1878,7 @@ class CoreTetrahedralizer {
           ++recovered;
         }
       }
-      if (missing == 0 || recovered == 0) break;
+      if (recovered == 0) break;
     }
   }
 
@@ -1801,6 +1966,172 @@ class CoreTetrahedralizer {
       const Index new_vid = add_steiner_point(to_norm_ld(mid));
       if (insert_vertex_bw(new_vid, /*respect_locked=*/true)) {
         accepted.push_back(mid);
+      }
+    }
+  }
+
+  // Exact minimum dihedral angle (degrees) of a tetrahedron (a, b, c, d).
+  static Real tet_min_dihedral_deg_pts(
+      const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) noexcept {
+    if (signed_tet_vol6(a, b, c, d) <= 1e-28) return 0.0;
+    // Outward face normals of positively oriented tet (a, b, c, d):
+    const std::array<Vec3, 4> fn = {{
+        cross(c - b, d - b),  // opp a: (b,c,d)
+        cross(d - a, c - a),  // opp b: (a,d,c)
+        cross(b - a, d - a),  // opp c: (a,b,d)
+        cross(c - a, b - a),  // opp d: (a,c,b)
+    }};
+    std::array<Vec3, 4> un;
+    for (int i = 0; i < 4; ++i) {
+      const Real l = norm(fn[i]);
+      if (l <= 1e-24) return 0.0;
+      un[i] = fn[i] / l;
+    }
+    Real min_ang = 180.0;
+    for (int i = 0; i < 4; ++i) {
+      for (int j = i + 1; j < 4; ++j) {
+        // Interior dihedral angle between outward normals n_i, n_j is pi - acos(n_i . n_j) = acos(-n_i . n_j).
+        const Real ang = std::acos(std::clamp(-dot(un[i], un[j]), -1.0, 1.0)) * (180.0 / kPi);
+        min_ang = std::min(min_ang, ang);
+      }
+    }
+    return min_ang;
+  }
+
+  Real tet_min_dihedral_deg(const std::array<Index, 4>& v) const noexcept {
+    return tet_min_dihedral_deg_pts(pts_orig_[v[0]], pts_orig_[v[1]], pts_orig_[v[2]], pts_orig_[v[3]]);
+  }
+
+  // Post-extrusion quality optimization on interior core tets:
+  // 1) Quality-improving interior 2-3 bistellar flips (never touching locked boundary faces).
+  // 2) Interior Steiner vertex Laplacian smoothing (strictly only vertices >= n_surf_v).
+  void optimize_core_tet_quality(
+      Index n_surf_v,
+      const std::unordered_set<Edge2Key, Edge2KeyHash>& req_edge_set) {
+    (void)req_edge_set;
+    // Pass 1: Batched quality-improving interior 2-3 flips (ONE rebuild_adjacency() per pass).
+    for (int pass = 0; pass < 2; ++pass) {
+      int flips = 0;
+      const size_t n_cur = tets_.size();
+      std::vector<uint8_t> touched(n_cur, 0);
+      for (size_t ti = 0; ti < n_cur; ++ti) {
+        if (!tets_[ti].alive || touched[ti]) continue;
+        const Real q_cur = tet_min_dihedral_deg(tets_[ti].v);
+        if (q_cur >= 14.0) continue;
+
+        for (int f = 0; f < 4; ++f) {
+          const Index nb = tets_[ti].nbr[f];
+          if (nb < 0 || static_cast<size_t>(nb) >= n_cur || !tets_[nb].alive || touched[nb]) continue;
+          const auto& tri = kTetFaceOpp[f];
+          const Index a = tets_[ti].v[tri[0]];
+          const Index b = tets_[ti].v[tri[1]];
+          const Index c = tets_[ti].v[tri[2]];
+          if (locked_faces_.count(Face3Key(a, b, c))) continue;
+
+          const Index d = tets_[ti].v[f];
+          Index e = -1;
+          for (int k = 0; k < 4; ++k) {
+            if (tets_[nb].v[k] != a && tets_[nb].v[k] != b && tets_[nb].v[k] != c) {
+              e = tets_[nb].v[k];
+              break;
+            }
+          }
+          if (e < 0) continue;
+
+          const Real old_min_q = std::min(q_cur, tet_min_dihedral_deg(tets_[nb].v));
+          const std::array<std::array<Index, 4>, 3> cands = {{
+              {a, b, e, d},
+              {b, c, e, d},
+              {c, a, e, d},
+          }};
+          Real new_min_q = 180.0;
+          bool valid = true;
+          for (const auto& ct : cands) {
+            if (orient3d_ld(pts_ld_[ct[0]], pts_ld_[ct[1]], pts_ld_[ct[2]], pts_ld_[ct[3]]) <= 1e-16L) {
+              valid = false;
+              break;
+            }
+            new_min_q = std::min(new_min_q, tet_min_dihedral_deg(ct));
+          }
+          if (valid && new_min_q > old_min_q + 0.5) {
+            tets_[ti].alive = false;
+            tets_[nb].alive = false;
+            touched[ti] = 1;
+            touched[nb] = 1;
+            for (const auto& nv : cands) {
+              Tet nt;
+              nt.v = nv;
+              if (orient3d_ld(pts_ld_[nt.v[0]], pts_ld_[nt.v[1]], pts_ld_[nt.v[2]], pts_ld_[nt.v[3]]) < 0.0L) {
+                std::swap(nt.v[1], nt.v[2]);
+              }
+              nt.alive = true;
+              tets_.push_back(nt);
+            }
+            ++flips;
+            break;
+          }
+        }
+      }
+      if (flips == 0) break;
+      rebuild_adjacency();
+    }
+
+    // Pass 2: Interior Steiner node Laplacian smoothing (never touches boundary vertices [0..n_surf_v-1]!).
+    const Index total_pts = static_cast<Index>(pts_orig_.size());
+    std::vector<std::vector<Index>> steiner_tets(static_cast<size_t>(total_pts));
+    for (Index ti = 0; ti < static_cast<Index>(tets_.size()); ++ti) {
+      if (!tets_[ti].alive) continue;
+      for (Index vi : tets_[ti].v) {
+        if (vi >= n_surf_v && (vi < super_start_ || vi >= super_start_ + 4)) {
+          steiner_tets[vi].push_back(ti);
+        }
+      }
+    }
+
+    for (int iter = 0; iter < 3; ++iter) {
+      for (Index vi = n_surf_v; vi < total_pts; ++vi) {
+        if (vi >= super_start_ && vi < super_start_ + 4) continue;
+        const auto& inc = steiner_tets[vi];
+        if (inc.empty()) continue;
+
+        Vec3 avg{0.0, 0.0, 0.0};
+        Index cnt = 0;
+        Real old_min_q = 180.0;
+        for (Index ti : inc) {
+          if (!tets_[ti].alive) continue;
+          old_min_q = std::min(old_min_q, tet_min_dihedral_deg(tets_[ti].v));
+          for (Index u : tets_[ti].v) {
+            if (u != vi) {
+              avg += pts_orig_[u];
+              ++cnt;
+            }
+          }
+        }
+        if (cnt == 0) continue;
+        avg = avg / static_cast<Real>(cnt);
+
+        const Vec3 old_p = pts_orig_[vi];
+        const Vec3LD old_ld = pts_ld_[vi];
+        const Vec3 cand = old_p + 0.4 * (avg - old_p);
+        const Vec3LD cand_ld = to_norm_ld(cand);
+
+        pts_orig_[vi] = cand;
+        pts_ld_[vi] = cand_ld;
+        bool ok = true;
+        Real new_min_q = 180.0;
+        for (Index ti : inc) {
+          if (!tets_[ti].alive) continue;
+          const auto& tv = tets_[ti].v;
+          if (orient3d_ld(pts_ld_[tv[0]], pts_ld_[tv[1]], pts_ld_[tv[2]], pts_ld_[tv[3]]) <= 1e-16L) {
+            ok = false;
+            break;
+          }
+          new_min_q = std::min(new_min_q, tet_min_dihedral_deg(tv));
+        }
+        if (!ok || new_min_q < old_min_q + 1e-3) {
+          pts_orig_[vi] = old_p;
+          pts_ld_[vi] = old_ld;
+        }
       }
     }
   }
@@ -1903,9 +2234,676 @@ std::vector<Real> compute_layer_fractions(Index num_layers, Real growth_ratio) {
   return alpha;
 }
 
+// Exact minimum dihedral angle (degrees) and scaled Jacobian quality helpers for Tet / Prism / Pyramid.
+Real compute_tet_min_dihedral_deg(
+    const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) noexcept {
+  if (signed_tet_vol6(a, b, c, d) <= 1e-28) return 0.0;
+  const std::array<Vec3, 4> fn = {{
+      cross(c - b, d - b),
+      cross(d - a, c - a),
+      cross(b - a, d - a),
+      cross(c - a, b - a),
+  }};
+  std::array<Vec3, 4> un;
+  for (int i = 0; i < 4; ++i) {
+    const Real l = norm(fn[i]);
+    if (l <= 1e-24) return 0.0;
+    un[i] = fn[i] / l;
+  }
+  Real min_ang = 180.0;
+  for (int i = 0; i < 4; ++i) {
+    for (int j = i + 1; j < 4; ++j) {
+      const Real ang = std::acos(std::clamp(-dot(un[i], un[j]), -1.0, 1.0)) * (180.0 / kPi);
+      min_ang = std::min(min_ang, ang);
+    }
+  }
+  return min_ang;
+}
+
+Real corner_scaled_jacobian(const Vec3& o, const Vec3& e1, const Vec3& e2, const Vec3& e3) noexcept {
+  const Vec3 v1 = e1 - o;
+  const Vec3 v2 = e2 - o;
+  const Vec3 v3 = e3 - o;
+  const Real l1 = norm(v1), l2 = norm(v2), l3 = norm(v3);
+  const Real denom = l1 * l2 * l3;
+  if (denom <= 1e-30) return 0.0;
+  return dot(cross(v1, v2), v3) / denom;
+}
+
+Real compute_tet_scaled_jacobian(
+    const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) noexcept {
+  return std::min({
+      corner_scaled_jacobian(a, b, c, d),
+      corner_scaled_jacobian(b, c, a, d),
+      corner_scaled_jacobian(c, a, b, d),
+      corner_scaled_jacobian(d, a, c, b),
+  });
+}
+
+Real compute_prism_scaled_jacobian(const std::array<Vec3, 6>& p) noexcept {
+  return std::min({
+      corner_scaled_jacobian(p[0], p[1], p[2], p[3]),
+      corner_scaled_jacobian(p[1], p[2], p[0], p[4]),
+      corner_scaled_jacobian(p[2], p[0], p[1], p[5]),
+      corner_scaled_jacobian(p[3], p[5], p[4], p[0]),
+      corner_scaled_jacobian(p[4], p[3], p[5], p[1]),
+      corner_scaled_jacobian(p[5], p[4], p[3], p[2]),
+  });
+}
+
+Real compute_pyramid_scaled_jacobian(const std::array<Vec3, 5>& p) noexcept {
+  return std::min({
+      corner_scaled_jacobian(p[0], p[1], p[3], p[4]),
+      corner_scaled_jacobian(p[1], p[2], p[0], p[4]),
+      corner_scaled_jacobian(p[2], p[3], p[1], p[4]),
+      corner_scaled_jacobian(p[3], p[0], p[2], p[4]),
+  });
+}
+
+// Compute minimum convex interior dihedral angle (degrees) incident to every vertex of a watertight surface.
+std::vector<Real> compute_vertex_min_interior_dihedral_deg(const cad::SurfaceMesh& surface) {
+  const Index n_verts = surface.num_vertices();
+  const Index n_tris = surface.num_triangles();
+  const auto& verts = surface.vertices();
+  const auto& tris = surface.triangles();
+
+  std::vector<Real> min_dih(static_cast<size_t>(n_verts), 180.0);
+  struct HalfInfo {
+    Index tri{-1};
+    Index a{0}, b{0};
+  };
+  std::unordered_map<Edge2Key, std::vector<HalfInfo>, Edge2KeyHash> e2t;
+  e2t.reserve(static_cast<size_t>(n_tris) * 2);
+
+  for (Index ti = 0; ti < n_tris; ++ti) {
+    const auto& t = tris[ti];
+    e2t[Edge2Key(t.v0, t.v1)].push_back(HalfInfo{ti, t.v0, t.v1});
+    e2t[Edge2Key(t.v1, t.v2)].push_back(HalfInfo{ti, t.v1, t.v2});
+    e2t[Edge2Key(t.v2, t.v0)].push_back(HalfInfo{ti, t.v2, t.v0});
+  }
+
+  for (const auto& [ek, inc] : e2t) {
+    if (inc.size() != 2) continue;
+    const Vec3 n1 = surface.triangle_normal(inc[0].tri);
+    const Vec3 n2 = surface.triangle_normal(inc[1].tri);
+    if (norm2(n1) < 1e-24 || norm2(n2) < 1e-24) continue;
+
+    Vec3 e_dir = verts[inc[0].b] - verts[inc[0].a];
+    const Real elen = norm(e_dir);
+    if (elen < 1e-18) continue;
+    e_dir = e_dir / elen;
+
+    const Real ext_ang = std::acos(std::clamp(dot(n1, n2), -1.0, 1.0)) * (180.0 / kPi);
+    // For outward normals n1, n2 sharing directed edge a->b of tri 1:
+    // dot(cross(n1, n2), e_dir) > 0 => convex edge (interior angle = 180 - ext_ang).
+    // dot(cross(n1, n2), e_dir) < 0 => concave/reflex edge (interior angle = 180 + ext_ang).
+    const bool is_convex = (dot(cross(n1, n2), e_dir) >= 0.0);
+    const Real int_ang = is_convex ? (180.0 - ext_ang) : (180.0 + ext_ang);
+    min_dih[ek.a] = std::min(min_dih[ek.a], int_ang);
+    min_dih[ek.b] = std::min(min_dih[ek.b], int_ang);
+  }
+  return min_dih;
+}
+
+// Strict segment-triangle intersection test for inner-front self-intersection guard.
+bool segment_pierces_triangle(
+    const Vec3& p0, const Vec3& p1,
+    const Vec3& a, const Vec3& b, const Vec3& c) noexcept {
+  const Vec3 dir = p1 - p0;
+  const Vec3 e1 = b - a;
+  const Vec3 e2 = c - a;
+  const Vec3 pvec = cross(dir, e2);
+  const Real det = dot(e1, pvec);
+  if (std::abs(det) < 1e-22) return false;
+  const Real inv_det = 1.0 / det;
+  const Vec3 tvec = p0 - a;
+  const Real u = dot(tvec, pvec) * inv_det;
+  if (u < -1e-7 || u > 1.0 + 1e-7) return false;
+  const Vec3 qvec = cross(tvec, e1);
+  const Real v = dot(dir, qvec) * inv_det;
+  if (v < -1e-7 || u + v > 1.0 + 1e-7) return false;
+  const Real t = dot(e2, qvec) * inv_det;
+  return t > 1e-6 && t < 1.0 - 1e-6;
+}
+
+bool tri_pair_intersects(
+    const std::array<Index, 3>& ta,
+    const std::array<Index, 3>& tb,
+    const std::vector<Vec3>& pts) noexcept {
+  int shared = 0;
+  Index shared_v = -1;
+  for (Index va : ta) {
+    for (Index vb : tb) {
+      if (va == vb) {
+        ++shared;
+        shared_v = va;
+      }
+    }
+  }
+  if (shared >= 2) return false;
+
+  if (shared == 1) {
+    // Only the edge opposite shared_v in ta can pierce tb, or vice versa.
+    auto opp_edge = [&](const std::array<Index, 3>& t) -> std::pair<Index, Index> {
+      if (t[0] == shared_v) return {t[1], t[2]};
+      if (t[1] == shared_v) return {t[2], t[0]};
+      return {t[0], t[1]};
+    };
+    const auto [a0, a1] = opp_edge(ta);
+    if (segment_pierces_triangle(pts[a0], pts[a1], pts[tb[0]], pts[tb[1]], pts[tb[2]])) return true;
+    const auto [b0, b1] = opp_edge(tb);
+    if (segment_pierces_triangle(pts[b0], pts[b1], pts[ta[0]], pts[ta[1]], pts[ta[2]])) return true;
+    return false;
+  }
+
+  for (int e = 0; e < 3; ++e) {
+    if (segment_pierces_triangle(
+            pts[ta[e]], pts[ta[(e + 1) % 3]], pts[tb[0]], pts[tb[1]], pts[tb[2]])) {
+      return true;
+    }
+    if (segment_pierces_triangle(
+            pts[tb[e]], pts[tb[(e + 1) % 3]], pts[ta[0]], pts[ta[1]], pts[ta[2]])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Spatial-grid accelerated inner-front self-intersection detector.
+Index detect_inner_front_self_intersections(
+    const std::vector<Vec3>& inner_pts,
+    const std::vector<cad::SurfaceTriangle>& tris,
+    std::vector<uint8_t>& bad_vert) {
+  const Index n_tris = static_cast<Index>(tris.size());
+  if (n_tris < 4) return 0;
+
+  cad::BoundingBox global_bb;
+  std::vector<cad::BoundingBox> tri_bb(static_cast<size_t>(n_tris));
+  Real sum_ext = 0.0;
+  for (Index ti = 0; ti < n_tris; ++ti) {
+    const auto& t = tris[ti];
+    tri_bb[ti].expand(inner_pts[t.v0]);
+    tri_bb[ti].expand(inner_pts[t.v1]);
+    tri_bb[ti].expand(inner_pts[t.v2]);
+    global_bb.expand(tri_bb[ti]);
+    sum_ext += tri_bb[ti].diagonal();
+  }
+  const Real mean_d = sum_ext / static_cast<Real>(std::max<Index>(n_tris, 1));
+  const Real cell = std::max(mean_d * 1.5, global_bb.diagonal() * 0.02);
+  if (cell <= 1e-18) return 0;
+  const Real inv_cell = 1.0 / cell;
+
+  struct CellKey {
+    int64_t x, y, z;
+    bool operator==(const CellKey& o) const noexcept { return x == o.x && y == o.y && z == o.z; }
+  };
+  struct CellKeyHash {
+    size_t operator()(const CellKey& k) const noexcept {
+      return (static_cast<size_t>(k.x) * 73856093ULL) ^
+             (static_cast<size_t>(k.y) * 19349663ULL) ^
+             (static_cast<size_t>(k.z) * 83492791ULL);
+    }
+  };
+
+  std::unordered_map<CellKey, std::vector<Index>, CellKeyHash> grid;
+  grid.reserve(static_cast<size_t>(n_tris) * 4);
+  for (Index ti = 0; ti < n_tris; ++ti) {
+    const auto& b = tri_bb[ti];
+    const int64_t ix0 = static_cast<int64_t>(std::floor(b.min_pt.x * inv_cell));
+    const int64_t iy0 = static_cast<int64_t>(std::floor(b.min_pt.y * inv_cell));
+    const int64_t iz0 = static_cast<int64_t>(std::floor(b.min_pt.z * inv_cell));
+    const int64_t ix1 = std::min(ix0 + 8, static_cast<int64_t>(std::floor(b.max_pt.x * inv_cell)));
+    const int64_t iy1 = std::min(iy0 + 8, static_cast<int64_t>(std::floor(b.max_pt.y * inv_cell)));
+    const int64_t iz1 = std::min(iz0 + 8, static_cast<int64_t>(std::floor(b.max_pt.z * inv_cell)));
+    for (int64_t ix = ix0; ix <= ix1; ++ix) {
+      for (int64_t iy = iy0; iy <= iy1; ++iy) {
+        for (int64_t iz = iz0; iz <= iz1; ++iz) {
+          grid[CellKey{ix, iy, iz}].push_back(ti);
+        }
+      }
+    }
+  }
+
+  std::unordered_set<uint64_t> checked;
+  checked.reserve(static_cast<size_t>(n_tris) * 8);
+  Index collisions = 0;
+
+  for (const auto& [ck, bucket] : grid) {
+    const size_t nb = bucket.size();
+    for (size_t i = 0; i < nb; ++i) {
+      const Index t1 = bucket[i];
+      const auto& b1 = tri_bb[t1];
+      for (size_t j = i + 1; j < nb; ++j) {
+        const Index t2 = bucket[j];
+        const Index lo = std::min(t1, t2);
+        const Index hi = std::max(t1, t2);
+        const uint64_t pair_key =
+            (static_cast<uint64_t>(lo) << 32) | static_cast<uint64_t>(hi);
+        if (!checked.insert(pair_key).second) continue;
+
+        const auto& b2 = tri_bb[t2];
+        if (b1.max_pt.x < b2.min_pt.x || b2.max_pt.x < b1.min_pt.x ||
+            b1.max_pt.y < b2.min_pt.y || b2.max_pt.y < b1.min_pt.y ||
+            b1.max_pt.z < b2.min_pt.z || b2.max_pt.z < b1.min_pt.z) {
+          continue;
+        }
+        const std::array<Index, 3> a = {tris[t1].v0, tris[t1].v1, tris[t1].v2};
+        const std::array<Index, 3> b = {tris[t2].v0, tris[t2].v1, tris[t2].v2};
+        if (tri_pair_intersects(a, b, inner_pts)) {
+          bad_vert[a[0]] = bad_vert[a[1]] = bad_vert[a[2]] = 1;
+          bad_vert[b[0]] = bad_vert[b[1]] = bad_vert[b[2]] = 1;
+          ++collisions;
+        }
+      }
+    }
+  }
+  return collisions;
+}
+
+// Compact a SurfaceMesh removing dead triangles and unused vertices while preserving tag registry.
+cad::SurfaceMesh compact_surface_mesh(
+    const cad::SurfaceMesh& src,
+    const std::vector<uint8_t>& tri_alive) {
+  cad::SurfaceMesh out;
+  for (const std::string& tname : src.tag_names()) {
+    out.register_tag(tname);
+  }
+  const auto& sverts = src.vertices();
+  const auto& stris = src.triangles();
+  std::vector<Index> vmap(sverts.size(), -1);
+
+  auto map_v = [&](Index v) -> Index {
+    if (vmap[v] < 0) {
+      vmap[v] = out.add_vertex(sverts[v]);
+    }
+    return vmap[v];
+  };
+
+  for (size_t ti = 0; ti < stris.size(); ++ti) {
+    if (!tri_alive[ti]) continue;
+    const auto& t = stris[ti];
+    if (t.v0 == t.v1 || t.v1 == t.v2 || t.v2 == t.v0) continue;
+    out.add_triangle(map_v(t.v0), map_v(t.v1), map_v(t.v2), t.face_tag);
+  }
+  return out;
+}
+
+// Strip non-manifold dangling fin triangles and duplicate/internal baffle triangles from dirty STLs.
+void prune_non_manifold_fins(cad::SurfaceMesh& mesh, Index& removed_faces) {
+  for (int pass = 0; pass < 16; ++pass) {
+    const Index n_tris = mesh.num_triangles();
+    if (n_tris == 0) break;
+    const auto& tris = mesh.triangles();
+
+    std::unordered_map<Edge2Key, std::vector<Index>, Edge2KeyHash> e2t;
+    e2t.reserve(static_cast<size_t>(n_tris) * 2);
+    for (Index ti = 0; ti < n_tris; ++ti) {
+      const auto& t = tris[ti];
+      e2t[Edge2Key(t.v0, t.v1)].push_back(ti);
+      e2t[Edge2Key(t.v1, t.v2)].push_back(ti);
+      e2t[Edge2Key(t.v2, t.v0)].push_back(ti);
+    }
+
+    bool has_nm = false;
+    for (const auto& [ek, inc] : e2t) {
+      if (inc.size() > 2) {
+        has_nm = true;
+        break;
+      }
+    }
+    if (!has_nm) break;
+
+    std::vector<uint8_t> alive(static_cast<size_t>(n_tris), 1);
+    Index removed_this_pass = 0;
+
+    // 1. Remove dangling fins: any triangle incident to a non-manifold edge (count > 2)
+    //    that also has at least one open boundary edge (count == 1).
+    for (Index ti = 0; ti < n_tris; ++ti) {
+      const auto& t = tris[ti];
+      const std::array<Edge2Key, 3> es = {
+          Edge2Key(t.v0, t.v1), Edge2Key(t.v1, t.v2), Edge2Key(t.v2, t.v0)};
+      bool touches_nm = false;
+      bool touches_open = false;
+      for (const auto& ek : es) {
+        const size_t c = e2t[ek].size();
+        if (c > 2) touches_nm = true;
+        if (c == 1) touches_open = true;
+      }
+      if (touches_nm && touches_open) {
+        alive[ti] = 0;
+        ++removed_this_pass;
+      }
+    }
+
+    // 2. If non-manifold edges remain with no dangling open-edge fins, prune redundant
+    //    interior baffle triangles (all 3 edges count >= 3, smallest area first).
+    if (removed_this_pass == 0) {
+      Index best_baffle = -1;
+      Real best_area = std::numeric_limits<Real>::max();
+      for (Index ti = 0; ti < n_tris; ++ti) {
+        const auto& t = tris[ti];
+        const std::array<Edge2Key, 3> es = {
+            Edge2Key(t.v0, t.v1), Edge2Key(t.v1, t.v2), Edge2Key(t.v2, t.v0)};
+        bool all_nm = true;
+        for (const auto& ek : es) {
+          if (e2t[ek].size() < 3) {
+            all_nm = false;
+            break;
+          }
+        }
+        if (all_nm) {
+          const Real a = mesh.triangle_area(ti);
+          if (a < best_area) {
+            best_area = a;
+            best_baffle = ti;
+          }
+        }
+      }
+      if (best_baffle >= 0) {
+        alive[best_baffle] = 0;
+        ++removed_this_pass;
+      }
+    }
+
+    if (removed_this_pass == 0) break;
+    removed_faces += removed_this_pass;
+    mesh = compact_surface_mesh(mesh, alive);
+  }
+}
+
+// Compute triangle quality metrics: aspect ratio = max_edge / min_altitude, min_angle_deg.
+void triangle_quality_metrics(
+    const Vec3& p0, const Vec3& p1, const Vec3& p2,
+    Real& aspect_ratio, Real& min_angle_deg, Real& min_edge) noexcept {
+  const Vec3 e0 = p1 - p0;
+  const Vec3 e1 = p2 - p1;
+  const Vec3 e2 = p0 - p2;
+  const Real l0 = norm(e0), l1 = norm(e1), l2 = norm(e2);
+  min_edge = std::min({l0, l1, l2});
+  const Real max_edge = std::max({l0, l1, l2});
+  const Real area2 = norm(cross(e0, p2 - p0));
+  if (area2 <= 1e-28 || min_edge <= 1e-18) {
+    aspect_ratio = 1e12;
+    min_angle_deg = 0.0;
+    return;
+  }
+  const Real min_alt = area2 / max_edge;
+  aspect_ratio = max_edge / std::max(min_alt, 1e-30);
+
+  auto angle_at = [](const Vec3& u, const Vec3& v) -> Real {
+    const Real lu = norm(u), lv = norm(v);
+    if (lu <= 1e-24 || lv <= 1e-24) return 0.0;
+    return std::acos(std::clamp(dot(u, v) / (lu * lv), -1.0, 1.0)) * (180.0 / kPi);
+  };
+  min_angle_deg = std::min({
+      angle_at(p1 - p0, p2 - p0),
+      angle_at(p2 - p1, p0 - p1),
+      angle_at(p0 - p2, p1 - p2),
+  });
+}
+
+// Topology-preserving micro-sliver edge collapse and flat obtuse-needle diagonal swap.
+// Strictly preserves closed 2-manifoldness (link condition |N(u) ∩ N(v)| == 2), sharp CAD
+// creases, outward normals, and part volume.
+void heal_sliver_triangles(
+    cad::SurfaceMesh& mesh,
+    const BLMParams& params,
+    Index& collapsed_edges) {
+  if (!params.enable_sliver_healing || mesh.num_triangles() < 8) return;
+
+  // Compute median edge length as a scale reference.
+  std::vector<Real> edge_lens;
+  edge_lens.reserve(static_cast<size_t>(mesh.num_triangles()) * 3);
+  for (const auto& t : mesh.triangles()) {
+    const auto& v = mesh.vertices();
+    edge_lens.push_back(norm(v[t.v1] - v[t.v0]));
+    edge_lens.push_back(norm(v[t.v2] - v[t.v1]));
+    edge_lens.push_back(norm(v[t.v0] - v[t.v2]));
+  }
+  if (edge_lens.empty()) return;
+  std::nth_element(edge_lens.begin(), edge_lens.begin() + edge_lens.size() / 2, edge_lens.end());
+  const Real median_edge = edge_lens[edge_lens.size() / 2];
+  const Real short_edge_thresh = params.sliver_edge_rel_tol * median_edge;
+  const Real init_vol = std::max(std::abs(mesh.signed_volume()), 1e-18);
+
+  // Iterative safe half-edge collapse for sliver triangles.
+  for (int pass = 0; pass < 32; ++pass) {
+    const Index n_verts = mesh.num_vertices();
+    const Index n_tris = mesh.num_triangles();
+    const auto& verts = mesh.vertices();
+    const auto& tris = mesh.triangles();
+
+    // Find worst sliver triangle's shortest edge.
+    struct CandEdge {
+      Index u, v;
+      Real len;
+      Real aspect;
+    };
+    std::vector<CandEdge> cands;
+    for (Index ti = 0; ti < n_tris; ++ti) {
+      const auto& t = tris[ti];
+      Real ar = 0.0, min_ang = 0.0, min_e = 0.0;
+      triangle_quality_metrics(verts[t.v0], verts[t.v1], verts[t.v2], ar, min_ang, min_e);
+      if (ar <= params.max_sliver_aspect_ratio && min_ang >= 2.5 && min_e >= short_edge_thresh) {
+        continue;
+      }
+      // Identify shortest edge of this sliver triangle.
+      const std::array<std::pair<Index, Index>, 3> es = {{{t.v0, t.v1}, {t.v1, t.v2}, {t.v2, t.v0}}};
+      Index bu = es[0].first, bv = es[0].second;
+      Real bl = norm(verts[bv] - verts[bu]);
+      for (int k = 1; k < 3; ++k) {
+        const Real l = norm(verts[es[k].second] - verts[es[k].first]);
+        if (l < bl) {
+          bl = l;
+          bu = es[k].first;
+          bv = es[k].second;
+        }
+      }
+      cands.push_back(CandEdge{bu, bv, bl, ar});
+    }
+    if (cands.empty()) break;
+
+    std::sort(cands.begin(), cands.end(), [](const CandEdge& a, const CandEdge& b) {
+      if (std::abs(a.len - b.len) > 1e-12) return a.len < b.len;
+      return a.aspect > b.aspect;
+    });
+
+    // Build vertex->triangles and vertex->neighbors incidence.
+    std::vector<std::vector<Index>> v_tris(static_cast<size_t>(n_verts));
+    std::vector<std::unordered_set<Index>> v_nbrs(static_cast<size_t>(n_verts));
+    for (Index ti = 0; ti < n_tris; ++ti) {
+      const auto& t = tris[ti];
+      v_tris[t.v0].push_back(ti);
+      v_tris[t.v1].push_back(ti);
+      v_tris[t.v2].push_back(ti);
+      v_nbrs[t.v0].insert(t.v1); v_nbrs[t.v0].insert(t.v2);
+      v_nbrs[t.v1].insert(t.v2); v_nbrs[t.v1].insert(t.v0);
+      v_nbrs[t.v2].insert(t.v0); v_nbrs[t.v2].insert(t.v1);
+    }
+
+    std::vector<uint8_t> v_locked(static_cast<size_t>(n_verts), 0);
+    std::vector<uint8_t> tri_alive(static_cast<size_t>(n_tris), 1);
+    std::vector<cad::SurfaceTriangle> new_tris = tris;
+    Index collapsed_this_pass = 0;
+
+    auto eval_collapse = [&](Index src, Index dst, Real& max_ndev_deg, Real& dvol) -> bool {
+      max_ndev_deg = 0.0;
+      dvol = 0.0;
+      const Vec3& p_dst = verts[dst];
+      // Check every surviving triangle incident to src (not containing dst).
+      for (Index ti : v_tris[src]) {
+        if (!tri_alive[ti]) continue;
+        const auto& t = new_tris[ti];
+        if (t.v0 == dst || t.v1 == dst || t.v2 == dst) {
+          // Will be removed; subtract its signed volume contribution.
+          dvol -= dot(verts[t.v0], cross(verts[t.v1], verts[t.v2])) / 6.0;
+          continue;
+        }
+        const Vec3 old_c = cross(verts[t.v1] - verts[t.v0], verts[t.v2] - verts[t.v0]);
+        const Real old_len = norm(old_c);
+        const Index nv0 = (t.v0 == src) ? dst : t.v0;
+        const Index nv1 = (t.v1 == src) ? dst : t.v1;
+        const Index nv2 = (t.v2 == src) ? dst : t.v2;
+        const Vec3 p0 = (nv0 == dst) ? p_dst : verts[nv0];
+        const Vec3 p1 = (nv1 == dst) ? p_dst : verts[nv1];
+        const Vec3 p2 = (nv2 == dst) ? p_dst : verts[nv2];
+        const Vec3 new_c = cross(p1 - p0, p2 - p0);
+        const Real new_len = norm(new_c);
+        if (new_len <= 1e-22) return false;
+
+        if (old_len > 1e-22) {
+          const Real cs = std::clamp(dot(old_c / old_len, new_c / new_len), -1.0, 1.0);
+          const Real ang = std::acos(cs) * (180.0 / kPi);
+          if (ang > 12.0) return false;  // protects sharp CAD features & prevents foldover
+          max_ndev_deg = std::max(max_ndev_deg, ang);
+        }
+        dvol += (dot(p0, cross(p1, p2)) - dot(verts[t.v0], cross(verts[t.v1], verts[t.v2]))) / 6.0;
+      }
+      if (std::abs(dvol) > 1e-3 * init_vol) return false;
+      return true;
+    };
+
+    for (const auto& ce : cands) {
+      const Index u = ce.u, v = ce.v;
+      if (v_locked[u] || v_locked[v]) continue;
+
+      // Exact closed 2-manifold link condition: |N(u) ∩ N(v)| == 2!
+      int common_nbrs = 0;
+      for (Index nb : v_nbrs[u]) {
+        if (v_nbrs[v].count(nb)) ++common_nbrs;
+      }
+      if (common_nbrs != 2) continue;
+
+      Real dev_uv = 0.0, dvol_uv = 0.0;
+      Real dev_vu = 0.0, dvol_vu = 0.0;
+      const bool ok_uv = eval_collapse(u, v, dev_uv, dvol_uv);
+      const bool ok_vu = eval_collapse(v, u, dev_vu, dvol_vu);
+      if (!ok_uv && !ok_vu) continue;
+
+      Index src = u, dst = v;
+      if (ok_vu && (!ok_uv || (dev_vu < dev_uv - 1e-3) ||
+                    (std::abs(dev_vu - dev_uv) <= 1e-3 && std::abs(dvol_vu) < std::abs(dvol_uv)))) {
+        src = v;
+        dst = u;
+      }
+
+      // Lock 1-ring of src and dst for this pass so parallel collapses never interfere.
+      v_locked[src] = 1;
+      v_locked[dst] = 1;
+      for (Index nb : v_nbrs[src]) v_locked[nb] = 1;
+      for (Index nb : v_nbrs[dst]) v_locked[nb] = 1;
+
+      // Execute collapse src -> dst.
+      for (Index ti : v_tris[src]) {
+        if (!tri_alive[ti]) continue;
+        auto& t = new_tris[ti];
+        if (t.v0 == dst || t.v1 == dst || t.v2 == dst) {
+          tri_alive[ti] = 0;
+        } else {
+          if (t.v0 == src) t.v0 = dst;
+          if (t.v1 == src) t.v1 = dst;
+          if (t.v2 == src) t.v2 = dst;
+        }
+      }
+      ++collapsed_this_pass;
+    }
+
+    if (collapsed_this_pass == 0) break;
+    collapsed_edges += collapsed_this_pass;
+
+    // Rebuild compacted surface mesh from surviving triangles.
+    cad::SurfaceMesh next;
+    for (const std::string& tname : mesh.tag_names()) next.register_tag(tname);
+    std::vector<Index> vmap(verts.size(), -1);
+    auto map_v = [&](Index id) -> Index {
+      if (vmap[id] < 0) vmap[id] = next.add_vertex(verts[id]);
+      return vmap[id];
+    };
+    for (size_t ti = 0; ti < new_tris.size(); ++ti) {
+      if (!tri_alive[ti]) continue;
+      const auto& t = new_tris[ti];
+      if (t.v0 == t.v1 || t.v1 == t.v2 || t.v2 == t.v0) continue;
+      next.add_triangle(map_v(t.v0), map_v(t.v1), map_v(t.v2), t.face_tag);
+    }
+    mesh = std::move(next);
+  }
+
+  // Secondary pass: flat-face diagonal edge flip to eliminate obtuse needle slivers
+  // (angle > 168 deg on coplanar/smooth faces with dihedral < 5 deg, ZERO volume change!).
+  for (int pass = 0; pass < 4; ++pass) {
+    const Index n_tris = mesh.num_triangles();
+    const auto& verts = mesh.vertices();
+    auto& tris = mesh.triangles();
+
+    std::unordered_map<Edge2Key, std::vector<Index>, Edge2KeyHash> e2t;
+    e2t.reserve(static_cast<size_t>(n_tris) * 2);
+    for (Index ti = 0; ti < n_tris; ++ti) {
+      const auto& t = tris[ti];
+      e2t[Edge2Key(t.v0, t.v1)].push_back(ti);
+      e2t[Edge2Key(t.v1, t.v2)].push_back(ti);
+      e2t[Edge2Key(t.v2, t.v0)].push_back(ti);
+    }
+
+    int swapped = 0;
+    std::vector<uint8_t> tri_touched(static_cast<size_t>(n_tris), 0);
+    for (const auto& [ek, inc] : e2t) {
+      if (inc.size() != 2) continue;
+      const Index t0 = inc[0], t1 = inc[1];
+      if (tri_touched[t0] || tri_touched[t1]) continue;
+      if (tris[t0].face_tag != tris[t1].face_tag) continue;
+
+      const Vec3 n0 = mesh.triangle_normal(t0);
+      const Vec3 n1 = mesh.triangle_normal(t1);
+      if (dot(n0, n1) < 0.996) continue;  // > ~5 deg crease: preserve exact CAD edge
+
+      Real ar0 = 0, ma0 = 0, me0 = 0;
+      Real ar1 = 0, ma1 = 0, me1 = 0;
+      triangle_quality_metrics(verts[tris[t0].v0], verts[tris[t0].v1], verts[tris[t0].v2], ar0, ma0, me0);
+      triangle_quality_metrics(verts[tris[t1].v0], verts[tris[t1].v1], verts[tris[t1].v2], ar1, ma1, me1);
+      if (std::min(ma0, ma1) >= 4.0 && std::max(ar0, ar1) <= params.max_sliver_aspect_ratio) continue;
+
+      // Orient shared edge (a -> b) in t0, with opposite vertex c in t0 and d in t1.
+      Index a = -1, b = -1, c = -1, d = -1;
+      const std::array<Index, 3> v0 = {tris[t0].v0, tris[t0].v1, tris[t0].v2};
+      for (int e = 0; e < 3; ++e) {
+        if (Edge2Key(v0[e], v0[(e + 1) % 3]) == ek) {
+          a = v0[e];
+          b = v0[(e + 1) % 3];
+          c = v0[(e + 2) % 3];
+          break;
+        }
+      }
+      for (Index x : {tris[t1].v0, tris[t1].v1, tris[t1].v2}) {
+        if (x != a && x != b) { d = x; break; }
+      }
+      if (a < 0 || b < 0 || c < 0 || d < 0 || c == d) continue;
+      if (e2t.count(Edge2Key(c, d))) continue;  // diagonal (c,d) already exists
+
+      // Candidate flipped triangles: (a, d, c) and (b, c, d).
+      const Vec3 nc0 = cross(verts[d] - verts[a], verts[c] - verts[a]);
+      const Vec3 nc1 = cross(verts[c] - verts[b], verts[d] - verts[b]);
+      const Real l0 = norm(nc0), l1 = norm(nc1);
+      if (l0 <= 1e-22 || l1 <= 1e-22) continue;
+      if (dot(nc0 / l0, n0) < 0.98 || dot(nc1 / l1, n0) < 0.98) continue;
+
+      Real nar0 = 0, nma0 = 0, nme0 = 0;
+      Real nar1 = 0, nma1 = 0, nme1 = 0;
+      triangle_quality_metrics(verts[a], verts[d], verts[c], nar0, nma0, nme0);
+      triangle_quality_metrics(verts[b], verts[c], verts[d], nar1, nma1, nme1);
+      if (std::min(nma0, nma1) > std::min(ma0, ma1) + 1.0) {
+        tris[t0].v0 = a; tris[t0].v1 = d; tris[t0].v2 = c;
+        tris[t1].v0 = b; tris[t1].v1 = c; tris[t1].v2 = d;
+        tri_touched[t0] = tri_touched[t1] = 1;
+        ++swapped;
+      }
+    }
+    if (swapped == 0) break;
+  }
+}
+
 }  // namespace
 
-// --- Public Static Prism Geometry Checks ---
+// --- Public Static Prism & Pyramid Geometry Checks + Surface Healing ---
 
 Real BLMMesher::prism_signed_volume(const std::array<Vec3, 6>& p) {
   // Exact decomposition of VTK_WEDGE (bottom 0-1-2, top 3-4-5) into 3 tetrahedra.
@@ -1928,6 +2926,93 @@ bool BLMMesher::has_positive_prism_jacobian(const std::array<Vec3, 6>& p) {
          prism_signed_volume(p) > kEps;
 }
 
+Real BLMMesher::pyramid_signed_volume(const std::array<Vec3, 5>& p) {
+  // VTK_PYRAMID: base quad (0,1,2,3) CCW looking from apex 4.
+  const Real v1 = signed_tet_vol6(p[0], p[1], p[2], p[4]);
+  const Real v2 = signed_tet_vol6(p[0], p[2], p[3], p[4]);
+  return (v1 + v2) / 6.0;
+}
+
+bool BLMMesher::has_positive_pyramid_jacobian(const std::array<Vec3, 5>& p) {
+  constexpr Real kEps = 1e-24;
+  const Real j0 = signed_tet_vol6(p[0], p[1], p[3], p[4]);
+  const Real j1 = signed_tet_vol6(p[1], p[2], p[0], p[4]);
+  const Real j2 = signed_tet_vol6(p[2], p[3], p[1], p[4]);
+  const Real j3 = signed_tet_vol6(p[3], p[0], p[2], p[4]);
+  return j0 > kEps && j1 > kEps && j2 > kEps && j3 > kEps &&
+         pyramid_signed_volume(p) > kEps;
+}
+
+cad::SurfaceMesh BLMMesher::heal_and_clean_surface(
+    const cad::SurfaceMesh& surface_in,
+    const BLMParams& params,
+    BLMReport* report) {
+  cad::SurfaceMesh surface = surface_in;
+  Index repaired_faces = 0;
+  Index collapsed_slivers = 0;
+
+  auto topo = surface.inspect_topology();
+  if (params.enable_dirty_surface_healing && !topo.is_watertight) {
+    const Real diag = std::max(surface.bounding_box().diagonal(), 1e-6);
+    const std::array<Real, 4> tol_schedule = {{
+        1e-8,
+        std::min(1e-6 * diag, params.dirty_weld_rel_tol * diag),
+        std::min(1e-5 * diag, params.dirty_weld_rel_tol * diag),
+        params.dirty_weld_rel_tol * diag,
+    }};
+
+    for (Real weld_tol : tol_schedule) {
+      cad::SurfaceMesh trial = surface;
+      auto hrep = trial.heal(weld_tol);
+      repaired_faces += hrep.removed_degenerate_triangles + hrep.flipped_triangles;
+      if (hrep.non_manifold_edges > 0) {
+        Index pruned = 0;
+        prune_non_manifold_fins(trial, pruned);
+        repaired_faces += pruned;
+        if (pruned > 0) {
+          auto hrep2 = trial.heal(weld_tol);
+          repaired_faces += hrep2.removed_degenerate_triangles + hrep2.flipped_triangles;
+        }
+      }
+      if (trial.is_watertight()) {
+        surface = std::move(trial);
+        break;
+      }
+      // Keep the best progress even if another weld scale is needed.
+      auto t_cur = surface.inspect_topology();
+      auto t_new = trial.inspect_topology();
+      if (t_new.open_boundary_edges + t_new.non_manifold_edges <
+          t_cur.open_boundary_edges + t_cur.non_manifold_edges) {
+        surface = std::move(trial);
+      }
+    }
+  } else if (!topo.is_watertight) {
+    auto hrep = surface.heal(1e-8);
+    repaired_faces += hrep.removed_degenerate_triangles + hrep.flipped_triangles;
+  }
+
+  if (surface.signed_volume() < 0.0) {
+    surface.flip_normals();
+    repaired_faces += surface.num_triangles();
+  }
+
+  if (params.enable_sliver_healing && surface.is_watertight()) {
+    heal_sliver_triangles(surface, params, collapsed_slivers);
+    if (collapsed_slivers > 0 && !surface.is_watertight()) {
+      surface.heal(1e-9);
+    }
+    if (surface.signed_volume() < 0.0) {
+      surface.flip_normals();
+    }
+  }
+
+  if (report) {
+    report->num_repaired_dirty_faces += repaired_faces;
+    report->num_collapsed_sliver_edges += collapsed_slivers;
+  }
+  return surface;
+}
+
 // --- Watertight Surface-to-Volume BLM Generator ---
 
 mesh::HybridMesh BLMMesher::generate(
@@ -1939,10 +3024,11 @@ mesh::HybridMesh BLMMesher::generate(
     throw std::invalid_argument("BLMMesher::generate invalid BLMParams");
   }
 
-  cad::SurfaceMesh surface = surface_in;
-  if (!surface.is_watertight()) {
-    surface.heal(1e-8);
-  }
+  BLMReport local_rep;
+  local_rep.min_wall_thickness = std::numeric_limits<Real>::max();
+  local_rep.max_wall_thickness = 0.0;
+
+  cad::SurfaceMesh surface = heal_and_clean_surface(surface_in, params, &local_rep);
   if (!surface.is_watertight()) {
     throw std::runtime_error("BLMMesher::generate requires a watertight manifold SurfaceMesh");
   }
@@ -1959,10 +3045,29 @@ mesh::HybridMesh BLMMesher::generate(
   surface.build_bvh();
   const std::vector<Real> vert_H = surface.estimate_wall_thickness_vertices();
 
-  // Step 2: Feature-preserving smoothed inward miter vectors.
+  // Step 2: Feature-preserving smoothed inward miter vectors & per-vertex interior dihedral angles.
   const std::vector<Vec3> miters = compute_inward_miter_vectors(surface, params);
+  const std::vector<Real> min_dih_deg = compute_vertex_min_interior_dihedral_deg(surface);
 
-  // Step 3: Target prism stack height with strict <= max_thickness_ratio * H(x) cap (default 0.35).
+  // Build vertex adjacency & incident-triangle lists for smooth height transitions and ray checks.
+  std::vector<std::vector<Index>> vert_nbrs(static_cast<size_t>(n_verts));
+  std::vector<std::unordered_set<Index>> vert_inc_tris(static_cast<size_t>(n_verts));
+  for (Index ti = 0; ti < n_tris; ++ti) {
+    const auto& t = stris[ti];
+    vert_inc_tris[t.v0].insert(ti);
+    vert_inc_tris[t.v1].insert(ti);
+    vert_inc_tris[t.v2].insert(ti);
+    vert_nbrs[t.v0].push_back(t.v1); vert_nbrs[t.v0].push_back(t.v2);
+    vert_nbrs[t.v1].push_back(t.v2); vert_nbrs[t.v1].push_back(t.v0);
+    vert_nbrs[t.v2].push_back(t.v0); vert_nbrs[t.v2].push_back(t.v1);
+  }
+  for (auto& nb : vert_nbrs) {
+    std::sort(nb.begin(), nb.end());
+    nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+  }
+
+  // Step 3: Target prism stack height with strict <= max_thickness_ratio * H(x) cap (default 0.35),
+  // PLUS inward miter-ray BVH clearance bound to prevent front collision in acute corners / bosses / ribs.
   const Real cap_ratio = std::min(params.max_thickness_ratio, 0.35);
   std::vector<Real> h_cap(static_cast<size_t>(n_verts), 0.0);
   std::vector<Real> h_tot(static_cast<size_t>(n_verts), 0.0);
@@ -1976,15 +3081,27 @@ mesh::HybridMesh BLMMesher::generate(
     desired_total = params.first_layer_height * geom_sum;
   }
 
-  BLMReport local_rep;
-  local_rep.min_wall_thickness = std::numeric_limits<Real>::max();
-  local_rep.max_wall_thickness = 0.0;
-
+  const Real diag = std::max(surface.bounding_box().diagonal(), 1e-6);
   for (Index vi = 0; vi < n_verts; ++vi) {
     const Real h_local = std::max(vert_H[vi], 1e-9);
     local_rep.min_wall_thickness = std::min(local_rep.min_wall_thickness, h_local);
     local_rep.max_wall_thickness = std::max(local_rep.max_wall_thickness, h_local);
-    h_cap[vi] = cap_ratio * h_local;
+
+    Real h_safe = cap_ratio * h_local;
+    const Real mlen = norm(miters[vi]);
+    if (mlen > 1e-12) {
+      const Vec3 m_dir = miters[vi] / mlen;
+      const Real ray_eps = std::max(1e-7 * diag, 1e-9);
+      cad::RayHit hit;
+      if (surface.intersect_ray(sverts[vi] + ray_eps * m_dir, m_dir, ray_eps, diag * 2.0, hit)) {
+        if (!vert_inc_tris[vi].count(hit.triangle_index)) {
+          const Real clearance_cap = (cap_ratio * (hit.t + ray_eps)) / mlen;
+          h_safe = std::min(h_safe, clearance_cap);
+        }
+      }
+    }
+    h_cap[vi] = std::max(h_safe, 1e-10);
+
     if (desired_total > 0.0) {
       if (desired_total > h_cap[vi]) {
         h_tot[vi] = h_cap[vi];
@@ -1995,18 +3112,6 @@ mesh::HybridMesh BLMMesher::generate(
     } else {
       h_tot[vi] = h_cap[vi];
     }
-  }
-
-  // Build vertex adjacency for smooth height transitions (strictly respecting h_cap).
-  std::vector<std::vector<Index>> vert_nbrs(static_cast<size_t>(n_verts));
-  for (const auto& t : stris) {
-    vert_nbrs[t.v0].push_back(t.v1); vert_nbrs[t.v0].push_back(t.v2);
-    vert_nbrs[t.v1].push_back(t.v2); vert_nbrs[t.v1].push_back(t.v0);
-    vert_nbrs[t.v2].push_back(t.v0); vert_nbrs[t.v2].push_back(t.v1);
-  }
-  for (auto& nb : vert_nbrs) {
-    std::sort(nb.begin(), nb.end());
-    nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
   }
 
   for (Index it = 0; it < params.height_smoothing_iters; ++it) {
@@ -2021,87 +3126,210 @@ mesh::HybridMesh BLMMesher::generate(
     h_tot = std::move(next);
   }
 
-  const auto alpha = compute_layer_fractions(params.num_layers, params.growth_ratio);
-
-  // Step 4: Extrude N_L layers with positive-Jacobian & front-collision pullback verification.
+  // Step 4: Initialize per-vertex active prism layer counts with acute-corner pinch-off.
   const Index n_layers = params.num_layers;
+  std::vector<Index> v_layers(static_cast<size_t>(n_verts), n_layers);
+
+  auto smooth_v_layers = [&]() {
+    for (Index iter = 0; iter < n_layers; ++iter) {
+      bool changed = false;
+      for (Index vi = 0; vi < n_verts; ++vi) {
+        for (Index nb : vert_nbrs[vi]) {
+          if (v_layers[vi] > v_layers[nb] + 1) {
+            v_layers[vi] = v_layers[nb] + 1;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) break;
+    }
+  };
+
+  if (params.enable_layer_pinch_off) {
+    bool any_acute = false;
+    for (Index vi = 0; vi < n_verts; ++vi) {
+      if (min_dih_deg[vi] < params.pinch_off_angle_deg) {
+        any_acute = true;
+        if (min_dih_deg[vi] < 38.0) {
+          v_layers[vi] = 0;
+          h_tot[vi] = 0.0;
+        } else {
+          v_layers[vi] = std::max<Index>(1, n_layers - 2);
+        }
+      }
+    }
+    if (any_acute) {
+      smooth_v_layers();
+    }
+  }
+
+  // Precompute layer fraction schedules for every possible active count 0..n_layers.
+  std::vector<std::vector<Real>> alpha_by_nl(static_cast<size_t>(n_layers) + 1);
+  for (Index nl = 0; nl <= n_layers; ++nl) {
+    alpha_by_nl[nl] = compute_layer_fractions(nl, params.growth_ratio);
+  }
+
+  // Step 5: Extrude layers with positive-Jacobian, ray-piercing, inner-front self-intersection,
+  // and dynamic adaptive layer pinch-off verification.
   std::vector<std::vector<Vec3>> layer_pts(static_cast<size_t>(n_layers) + 1,
                                            std::vector<Vec3>(static_cast<size_t>(n_verts)));
   layer_pts[0] = sverts;
   std::vector<uint8_t> pulled_back(static_cast<size_t>(n_verts), 0);
 
-  for (Index pb = 0; pb <= params.max_pullback_iters; ++pb) {
-    for (Index k = 1; k <= n_layers; ++k) {
-      for (Index vi = 0; vi < n_verts; ++vi) {
-        layer_pts[k][vi] = sverts[vi] + (alpha[k] * h_tot[vi]) * miters[vi];
+  auto validate_layer_element = [&](Index k, const cad::SurfaceTriangle& t) -> bool {
+    const std::array<Index, 3> vs = {t.v0, t.v1, t.v2};
+    std::array<bool, 3> act = {v_layers[vs[0]] > k, v_layers[vs[1]] > k, v_layers[vs[2]] > k};
+    const int n_act = (act[0] ? 1 : 0) + (act[1] ? 1 : 0) + (act[2] ? 1 : 0);
+    if (n_act == 0) return true;
+    if (n_act == 3) {
+      const std::array<Vec3, 6> pts = {{
+          layer_pts[k + 1][vs[0]], layer_pts[k + 1][vs[1]], layer_pts[k + 1][vs[2]],
+          layer_pts[k][vs[0]], layer_pts[k][vs[1]], layer_pts[k][vs[2]],
+      }};
+      return has_positive_prism_jacobian(pts);
+    }
+    if (n_act == 2) {
+      // Cyclically rotate so active vertices are (r0, r1) and pinched vertex is r2.
+      int rot = 0;
+      if (!act[0]) rot = 1;
+      else if (!act[1]) rot = 2;
+      const Index r0 = vs[rot], r1 = vs[(rot + 1) % 3], r2 = vs[(rot + 2) % 3];
+      const std::array<Vec3, 5> pyr = {{
+          layer_pts[k + 1][r0],
+          layer_pts[k][r0],
+          layer_pts[k][r1],
+          layer_pts[k + 1][r1],
+          layer_pts[k][r2],
+      }};
+      return has_positive_pyramid_jacobian(pyr);
+    }
+    // n_act == 1: rotate so active vertex is r0 and pinched vertices are r1, r2.
+    int rot = 0;
+    if (act[1]) rot = 1;
+    else if (act[2]) rot = 2;
+    const Index r0 = vs[rot], r1 = vs[(rot + 1) % 3], r2 = vs[(rot + 2) % 3];
+    return signed_tet_vol6(
+               layer_pts[k + 1][r0], layer_pts[k][r1], layer_pts[k][r2], layer_pts[k][r0]) > 1e-24;
+  };
+
+  const Index max_pb = std::max<Index>(params.max_pullback_iters, 20);
+  for (Index pb = 0; pb <= max_pb; ++pb) {
+    for (Index vi = 0; vi < n_verts; ++vi) {
+      const Index nl = v_layers[vi];
+      for (Index k = 1; k <= n_layers; ++k) {
+        if (k <= nl) {
+          layer_pts[k][vi] = sverts[vi] + (alpha_by_nl[nl][k] * h_tot[vi]) * miters[vi];
+        } else {
+          layer_pts[k][vi] = layer_pts[nl][vi];
+        }
       }
     }
 
     std::vector<uint8_t> bad_vert(static_cast<size_t>(n_verts), 0);
     Index bad_count = 0;
 
-    // Check every extruded prism across all layers for strict positive Jacobian.
+    // 5a. Check every active Prism / Pyramid / Tet across all layers for strict positive Jacobian.
     for (Index k = 0; k < n_layers; ++k) {
       for (Index ti = 0; ti < n_tris; ++ti) {
-        const auto& t = stris[ti];
-        const std::array<Vec3, 6> pts = {{
-            layer_pts[k + 1][t.v0],
-            layer_pts[k + 1][t.v1],
-            layer_pts[k + 1][t.v2],
-            layer_pts[k][t.v0],
-            layer_pts[k][t.v1],
-            layer_pts[k][t.v2],
-        }};
-        if (!has_positive_prism_jacobian(pts)) {
-          bad_vert[t.v0] = bad_vert[t.v1] = bad_vert[t.v2] = 1;
+        if (!validate_layer_element(k, stris[ti])) {
+          bad_vert[stris[ti].v0] = bad_vert[stris[ti].v1] = bad_vert[stris[ti].v2] = 1;
           ++bad_count;
         }
       }
     }
 
-    // Check inner front stays strictly inside the outer surface and preserves orientation.
+    // 5b. Check every extruded inner vertex stays strictly inside the outer surface and
+    //     that its extrusion segment never pierces an opposing wall.
+    const Real ray_eps = std::max(1e-7 * diag, 1e-9);
     for (Index vi = 0; vi < n_verts; ++vi) {
-      if (!surface.point_inside(layer_pts[n_layers][vi])) {
+      if (v_layers[vi] == 0) continue;
+      const Vec3& p_in = layer_pts[v_layers[vi]][vi];
+      if (!surface.point_inside(p_in)) {
         bad_vert[vi] = 1;
         ++bad_count;
+        continue;
+      }
+      const Vec3 seg = p_in - sverts[vi];
+      const Real slen = norm(seg);
+      if (slen > 2.0 * ray_eps) {
+        cad::RayHit hit;
+        if (surface.intersect_ray(sverts[vi] + ray_eps * (seg / slen), seg / slen,
+                                  ray_eps, slen * 1.02, hit)) {
+          if (!vert_inc_tris[vi].count(hit.triangle_index)) {
+            bad_vert[vi] = 1;
+            ++bad_count;
+            ++local_rep.num_front_collisions_resolved;
+          }
+        }
       }
     }
+
+    // 5c. Check inner front preserves outward orientation on every triangle.
     for (Index ti = 0; ti < n_tris; ++ti) {
       const auto& t = stris[ti];
       const Vec3 n0 = surface.triangle_normal(ti);
-      const Vec3 c_in = cross(layer_pts[n_layers][t.v1] - layer_pts[n_layers][t.v0],
-                              layer_pts[n_layers][t.v2] - layer_pts[n_layers][t.v0]);
+      const Vec3& q0 = layer_pts[v_layers[t.v0]][t.v0];
+      const Vec3& q1 = layer_pts[v_layers[t.v1]][t.v1];
+      const Vec3& q2 = layer_pts[v_layers[t.v2]][t.v2];
+      const Vec3 c_in = cross(q1 - q0, q2 - q0);
       const Real len = norm(c_in);
-      if (len < 1e-20 || dot(c_in / len, n0) < 0.15) {
+      if (len < 1e-22 || dot(c_in / len, n0) < 0.12) {
         bad_vert[t.v0] = bad_vert[t.v1] = bad_vert[t.v2] = 1;
         ++bad_count;
       }
     }
 
+    // 5d. Exact inner-front self-intersection guard (prevents opposing-front collision!).
+    const Index front_hits = detect_inner_front_self_intersections(layer_pts[n_layers], stris, bad_vert);
+    if (front_hits > 0) {
+      bad_count += front_hits;
+      local_rep.num_front_collisions_resolved += front_hits;
+    }
+
     if (bad_count == 0) break;
 
+    bool pinched_any = false;
     for (Index vi = 0; vi < n_verts; ++vi) {
-      if (bad_vert[vi]) {
-        h_tot[vi] *= 0.72;
+      if (!bad_vert[vi]) continue;
+      if (v_layers[vi] > 0) {
+        h_tot[vi] *= 0.70;
         pulled_back[vi] = 1;
-        for (Index nb : vert_nbrs[vi]) {
+        // Adaptive local prism layer pinch-off when stubborn corners or near-zero heights occur.
+        if (params.enable_layer_pinch_off &&
+            (pb >= 6 || h_tot[vi] < 0.10 * h_cap[vi])) {
+          v_layers[vi] -= 1;
+          if (v_layers[vi] == 0) h_tot[vi] = 0.0;
+          pinched_any = true;
+        }
+      }
+      for (Index nb : vert_nbrs[vi]) {
+        if (v_layers[nb] > 0) {
           h_tot[nb] = std::min(h_tot[nb], 0.90 * h_tot[nb]);
         }
+      }
+    }
+    if (pinched_any) {
+      smooth_v_layers();
+      for (Index vi = 0; vi < n_verts; ++vi) {
+        if (v_layers[vi] == 0) h_tot[vi] = 0.0;
       }
     }
   }
 
   for (Index vi = 0; vi < n_verts; ++vi) {
     if (pulled_back[vi]) ++local_rep.num_pullback_vertices;
+    if (v_layers[vi] < n_layers) ++local_rep.num_pinched_vertices;
     if (vert_H[vi] > 1e-12) {
       local_rep.max_blm_to_thickness_ratio =
           std::max(local_rep.max_blm_to_thickness_ratio, h_tot[vi] / vert_H[vi]);
     }
   }
 
-  // Step 5: Build closed inner front SurfaceMesh S_{N_L} and conformally tetrahedralize interior core.
+  // Step 6: Build closed inner front SurfaceMesh S_inner and conformally tetrahedralize interior core.
   cad::SurfaceMesh inner_front;
-  for (const Vec3& p : layer_pts[n_layers]) inner_front.add_vertex(p);
+  for (Index vi = 0; vi < n_verts; ++vi) {
+    inner_front.add_vertex(layer_pts[v_layers[vi]][vi]);
+  }
   for (const auto& t : stris) inner_front.add_triangle(t.v0, t.v1, t.v2, t.face_tag);
 
   if (inner_front.signed_volume() <= 0.0) {
@@ -2112,76 +3340,134 @@ mesh::HybridMesh BLMMesher::generate(
   std::vector<Vec3> core_points;
   std::vector<CoreTetrahedralizer::RawTet> core_tets;
   CoreTetrahedralizer core_tet_gen;
-  core_tet_gen.build(inner_front, params.seed_medial_core_points, core_points, core_tets);
+  core_tet_gen.build(
+      inner_front,
+      params.seed_medial_core_points,
+      core_points,
+      core_tets,
+      params.enable_post_quality_opt);
 
   if (core_tets.empty()) {
     throw std::runtime_error("BLMMesher: interior core tetrahedralization produced zero elements");
   }
 
-  // Step 6: Assemble HybridMesh (all prism layer nodes + interior Steiner nodes, prisms + core tets).
-  const Index num_steiner = static_cast<Index>(core_points.size()) - n_verts;
-  const Index total_nodes = (n_layers + 1) * n_verts + num_steiner;
-  std::vector<Real> nx(static_cast<size_t>(total_nodes));
-  std::vector<Real> ny(static_cast<size_t>(total_nodes));
-  std::vector<Real> nz(static_cast<size_t>(total_nodes));
+  // Step 7: Assemble compact HybridMesh nodes (zero orphan nodes for pinched vertices!).
+  std::vector<std::vector<Index>> layer_nid_table(
+      static_cast<size_t>(n_layers) + 1, std::vector<Index>(static_cast<size_t>(n_verts), -1));
+  std::vector<Real> nx, ny, nz;
+  nx.reserve(static_cast<size_t>(n_layers + 1) * n_verts + core_points.size());
+  ny.reserve(nx.capacity());
+  nz.reserve(nx.capacity());
 
-  auto layer_nid = [&](Index layer, Index vi) -> Index { return layer * n_verts + vi; };
   for (Index k = 0; k <= n_layers; ++k) {
     for (Index vi = 0; vi < n_verts; ++vi) {
-      const Index id = layer_nid(k, vi);
-      nx[id] = layer_pts[k][vi].x;
-      ny[id] = layer_pts[k][vi].y;
-      nz[id] = layer_pts[k][vi].z;
+      if (k <= v_layers[vi]) {
+        const Index id = static_cast<Index>(nx.size());
+        layer_nid_table[k][vi] = id;
+        nx.push_back(layer_pts[k][vi].x);
+        ny.push_back(layer_pts[k][vi].y);
+        nz.push_back(layer_pts[k][vi].z);
+      } else {
+        layer_nid_table[k][vi] = layer_nid_table[v_layers[vi]][vi];
+      }
     }
   }
-  const Index steiner_offset = (n_layers + 1) * n_verts;
+  const Index steiner_offset = static_cast<Index>(nx.size());
+  const Index num_steiner = static_cast<Index>(core_points.size()) - n_verts;
   for (Index s = 0; s < num_steiner; ++s) {
-    const Index id = steiner_offset + s;
     const Vec3& p = core_points[n_verts + s];
-    nx[id] = p.x;
-    ny[id] = p.y;
-    nz[id] = p.z;
+    nx.push_back(p.x);
+    ny.push_back(p.y);
+    nz.push_back(p.z);
   }
+
+  auto layer_nid = [&](Index layer, Index vi) -> Index { return layer_nid_table[layer][vi]; };
 
   mesh::HybridMesh mesh;
   mesh.set_nodes(std::move(nx), std::move(ny), std::move(nz));
+  auto node_pt = [&](Index id) -> Vec3 {
+    return Vec3{mesh.host_node_x()[id], mesh.host_node_y()[id], mesh.host_node_z()[id]};
+  };
 
-  // Add all N_L prism layers (bottom = inner layer k+1, top = outer layer k => positive VTK_WEDGE).
+  Real min_dih_all = 180.0;
+  Real min_sjac_all = 1.0;
+
+  // Step 8: Emit conformal boundary-layer Prisms, transition Pyramids, and transition Tets.
   for (Index k = 0; k < n_layers; ++k) {
     for (Index ti = 0; ti < n_tris; ++ti) {
       const auto& t = stris[ti];
-      const std::array<Vec3, 6> p = {{
-          layer_pts[k + 1][t.v0],
-          layer_pts[k + 1][t.v1],
-          layer_pts[k + 1][t.v2],
-          layer_pts[k][t.v0],
-          layer_pts[k][t.v1],
-          layer_pts[k][t.v2],
-      }};
-      if (!has_positive_prism_jacobian(p)) ++local_rep.num_inverted_elements;
-      mesh.add_cell(
-          mesh::CellType::Prism,
-          {
-              layer_nid(k + 1, t.v0),
-              layer_nid(k + 1, t.v1),
-              layer_nid(k + 1, t.v2),
-              layer_nid(k, t.v0),
-              layer_nid(k, t.v1),
-              layer_nid(k, t.v2),
-          });
-      ++local_rep.num_prism_cells;
+      const std::array<Index, 3> vs = {t.v0, t.v1, t.v2};
+      const std::array<bool, 3> act = {v_layers[vs[0]] > k, v_layers[vs[1]] > k, v_layers[vs[2]] > k};
+      const int n_act = (act[0] ? 1 : 0) + (act[1] ? 1 : 0) + (act[2] ? 1 : 0);
+      if (n_act == 0) continue;
+
+      if (n_act == 3) {
+        const std::array<Index, 6> vids = {
+            layer_nid(k + 1, vs[0]), layer_nid(k + 1, vs[1]), layer_nid(k + 1, vs[2]),
+            layer_nid(k, vs[0]),     layer_nid(k, vs[1]),     layer_nid(k, vs[2]),
+        };
+        const std::array<Vec3, 6> p = {{
+            node_pt(vids[0]), node_pt(vids[1]), node_pt(vids[2]),
+            node_pt(vids[3]), node_pt(vids[4]), node_pt(vids[5]),
+        }};
+        if (!has_positive_prism_jacobian(p)) ++local_rep.num_inverted_elements;
+        min_sjac_all = std::min(min_sjac_all, compute_prism_scaled_jacobian(p));
+        mesh.add_cell(mesh::CellType::Prism, {vids[0], vids[1], vids[2], vids[3], vids[4], vids[5]});
+        ++local_rep.num_prism_cells;
+      } else if (n_act == 2) {
+        int rot = 0;
+        if (!act[0]) rot = 1;
+        else if (!act[1]) rot = 2;
+        const Index r0 = vs[rot], r1 = vs[(rot + 1) % 3], r2 = vs[(rot + 2) % 3];
+        const std::array<Index, 5> vids = {
+            layer_nid(k + 1, r0),
+            layer_nid(k, r0),
+            layer_nid(k, r1),
+            layer_nid(k + 1, r1),
+            layer_nid(k, r2),
+        };
+        const std::array<Vec3, 5> p = {{
+            node_pt(vids[0]), node_pt(vids[1]), node_pt(vids[2]), node_pt(vids[3]), node_pt(vids[4]),
+        }};
+        if (!has_positive_pyramid_jacobian(p)) ++local_rep.num_inverted_elements;
+        min_sjac_all = std::min(min_sjac_all, compute_pyramid_scaled_jacobian(p));
+        mesh.add_cell(mesh::CellType::Pyramid, {vids[0], vids[1], vids[2], vids[3], vids[4]});
+        ++local_rep.num_pyramid_cells;
+      } else {
+        int rot = 0;
+        if (act[1]) rot = 1;
+        else if (act[2]) rot = 2;
+        const Index r0 = vs[rot], r1 = vs[(rot + 1) % 3], r2 = vs[(rot + 2) % 3];
+        const std::array<Index, 4> vids = {
+            layer_nid(k + 1, r0),
+            layer_nid(k, r1),
+            layer_nid(k, r2),
+            layer_nid(k, r0),
+        };
+        const Vec3 p0 = node_pt(vids[0]), p1 = node_pt(vids[1]),
+                   p2 = node_pt(vids[2]), p3 = node_pt(vids[3]);
+        if (signed_tet_vol6(p0, p1, p2, p3) <= 1e-24) ++local_rep.num_inverted_elements;
+        min_dih_all = std::min(min_dih_all, compute_tet_min_dihedral_deg(p0, p1, p2, p3));
+        min_sjac_all = std::min(min_sjac_all, compute_tet_scaled_jacobian(p0, p1, p2, p3));
+        mesh.add_cell(mesh::CellType::Tet, {vids[0], vids[1], vids[2], vids[3]});
+        ++local_rep.num_tet_cells;
+      }
     }
   }
 
-  // Add all conformal core tetrahedra (mapping surface vertex i -> layer_nid(n_layers, i)).
+  // Step 9: Add all conformal core tetrahedra (mapping surface vertex i -> layer_nid(v_layers[i], i)).
   auto map_core_vid = [&](Index cid) -> Index {
-    return (cid < n_verts) ? layer_nid(n_layers, cid) : (steiner_offset + (cid - n_verts));
+    return (cid < n_verts) ? layer_nid(v_layers[cid], cid) : (steiner_offset + (cid - n_verts));
   };
   for (const auto& ct : core_tets) {
     const Index v0 = map_core_vid(ct.v[0]);
     const Index v1 = map_core_vid(ct.v[1]);
     const Index v2 = map_core_vid(ct.v[2]);
     const Index v3 = map_core_vid(ct.v[3]);
+    const Vec3 p0 = node_pt(v0), p1 = node_pt(v1), p2 = node_pt(v2), p3 = node_pt(v3);
+    if (signed_tet_vol6(p0, p1, p2, p3) <= 1e-26) ++local_rep.num_inverted_elements;
+    min_dih_all = std::min(min_dih_all, compute_tet_min_dihedral_deg(p0, p1, p2, p3));
+    min_sjac_all = std::min(min_sjac_all, compute_tet_scaled_jacobian(p0, p1, p2, p3));
     mesh.add_cell(mesh::CellType::Tet, {v0, v1, v2, v3});
     ++local_rep.num_tet_cells;
   }
@@ -2200,6 +3486,8 @@ mesh::HybridMesh BLMMesher::generate(
   local_rep.min_cell_volume = mesh.min_cell_volume();
   local_rep.total_volume = mesh.total_volume();
   local_rep.divergence_closure_error = mesh.max_divergence_closure_error();
+  local_rep.min_dihedral_angle_deg = min_dih_all;
+  local_rep.min_scaled_jacobian = min_sjac_all;
   local_rep.vertex_thickness = vert_H;
   local_rep.vertex_blm_height = h_tot;
   if (report) *report = std::move(local_rep);

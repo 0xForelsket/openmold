@@ -8,9 +8,11 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(OPENMOLD_ENABLE_MPI "Enable MPI distributed multi-GPU/CPU parallelism" OFF)
+option(OPENMOLD_ENABLE_USD_BREP "Enable optional NVIDIA Omniverse usd-brep NURBS kernel" OFF)
 option(OPENMOLD_ENABLE_PYTHON "Build nanobind Python SDK" ON)
 option(OPENMOLD_BUILD_TESTS "Build Catch2 Phase 0 V&V test suite" ON)
 
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(FetchContent)
 
 # --- Kokkos (Apache-2.0 with LLVM Exception) ---
@@ -104,6 +106,10 @@ target_include_directories(openmold_cad PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/cad/include
 )
 target_link_libraries(openmold_cad PUBLIC openmold_common)
+if(OPENMOLD_ENABLE_USD_BREP)
+  find_package(UsdBRep REQUIRED)
+  target_link_libraries(openmold_cad PUBLIC UsdBRep::UsdBRep)
+endif()
 
 add_library(openmold_mesher STATIC
   mesher/src/blm_mesher.cpp
@@ -341,4 +347,17 @@ if(OPENMOLD_BUILD_TESTS)
     Catch2::Catch2
   )
   catch_discover_tests(openmold_phase5_tests)
+
+  add_executable(openmold_parity_cad_tests
+    vv/parity/test_main.cpp
+    vv/parity/test_ugly_cad_blm.cpp
+  )
+  target_link_libraries(openmold_parity_cad_tests PRIVATE
+    openmold_mesh
+    openmold_io
+    openmold_cad
+    openmold_mesher
+    Catch2::Catch2
+  )
+  catch_discover_tests(openmold_parity_cad_tests)
 endif()
