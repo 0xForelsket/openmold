@@ -54,6 +54,8 @@ target_link_libraries(openmold_mesh PUBLIC openmold_common)
 
 add_library(openmold_linalg STATIC
   core/linalg/src/amg.cpp
+  core/linalg/src/block_amg.cpp
+  core/linalg/src/schur_precond.cpp
 )
 target_include_directories(openmold_linalg PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/core/linalg/include
@@ -347,6 +349,18 @@ if(OPENMOLD_BUILD_TESTS)
     Catch2::Catch2
   )
   catch_discover_tests(openmold_phase5_tests)
+
+  add_executable(openmold_parity_linalg_tests
+    vv/parity/test_main.cpp
+    vv/parity/test_gpu_linalg_parity.cpp
+  )
+  target_link_libraries(openmold_parity_linalg_tests PRIVATE
+    openmold_mesh
+    openmold_linalg
+    openmold_fem
+    Catch2::Catch2
+  )
+  catch_discover_tests(openmold_parity_linalg_tests)
 
   add_executable(openmold_parity_cad_tests
     vv/parity/test_main.cpp
